@@ -670,7 +670,7 @@ fn panel_renders_the_published_list() {
         .expect("panel render");
     let text = tree["tree"].to_string();
     assert!(text.contains("focus"), "{text}");
-    assert!(text.contains("Duration - e.g. 5m or 1h5"), "{text}");
+    assert!(text.contains("Duration - e.g. 5m or 2.5h"), "{text}");
     assert!(text.contains("Ends at"), "{text}");
 
     drop(helper);
@@ -814,6 +814,63 @@ fn clean_exit_removes_the_ring() {
         json!({ "signal": 15, "reason": "quit" }),
     );
     assert!(!Path::new(&image).exists());
+
+    drop(helper);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn decimal_durations_work_from_every_entry() {
+    let root = scratch("decimal-inputs");
+    let mut helper = Helper::start(&root);
+
+    let ops = helper.state(fixture(), json!(null)).call(
+        "panel",
+        "action",
+        json!({ "name": "submit", "args": ["2,19h"] }),
+    );
+    let command = ops
+        .iter()
+        .find(|op| {
+            op["op"] == json!("state_set")
+                && op["key"] == json!("timed.command")
+        })
+        .expect("panel command");
+    assert_eq!(command["value"]["seconds"], json!(7_884));
+
+    let ops = helper.state(fixture(), json!(null)).call(
+        "launcher",
+        "query",
+        json!({ "text": "2.193h wake up" }),
+    );
+    let results = ops
+        .iter()
+        .find(|op| op["op"] == json!("launcher_results"))
+        .expect("launcher results");
+    assert_eq!(results["rows"][0]["id"], json!("start:7895:wake up"));
+
+    let ops = helper.state(fixture(), json!(null)).call(
+        "launcher_global",
+        "query",
+        json!({ "text": "2h2.5m" }),
+    );
+    let results = ops
+        .iter()
+        .find(|op| op["op"] == json!("launcher_results"))
+        .expect("global results");
+    assert_eq!(results["rows"][0]["id"], json!("start:7350:"));
+
+    helper
+        .state(json!({}), json!(null))
+        .call("service", "load", json!({}));
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "ipc",
+        json!({ "event": "start", "payload": "2.193h test" }),
+    );
+    let timers = timers(&ops).expect("ipc timers");
+    assert_eq!(timers[0]["seconds"], json!(7_895));
+    assert_eq!(timers[0]["message"], json!("test"));
 
     drop(helper);
     let _ = fs::remove_dir_all(root);

@@ -81,6 +81,9 @@ directly, such as `2h5m test`.
 | `/timer 3h20m10s` | Starts a 3 hour 20 minute 10 second timer |
 | `/timer 1s4h` | Starts a 4 hour 1 second timer |
 | `/timer 4s10h3m` | Starts a 10 hour 3 minute 4 second timer |
+| `/timer 2.193h` | Starts a 2 hour 11 minute 35 second timer |
+| `/timer 2h2.5m` | Starts a 2 hour 2 minute 30 second timer |
+| `/timer 2,19h` | Same as `/timer 2.19h` |
 | `/timer 1y` | Starts a 1 year timer (365 days) |
 | `/timer 5` | Starts a 5 minute timer |
 | `/timer 3h2s something I want` | Starts a timer and uses the message in the notification |
@@ -94,9 +97,10 @@ Each timer has a `Pause`, `Resume`, or `Stop` row with the optional message.
 The start row keeps the launcher open on the `/timer` prompt.
 
 Durations may contain `y`, `d`, `h`, `m`, and `s` in any order, and units may
-repeat. A bare number means minutes. A bare number after a unit takes the next
-smaller unit, so `1h5` means 1 hour 5 minutes and `1s4h5` means 4 hours 5
-minutes 1 second. The maximum is 100 years.
+repeat. Numbers can use `.` or `,` as the decimal separator, and the total
+rounds to the nearest second. A bare number means minutes. A bare number after
+a unit takes the next smaller unit, so `1h5` means 1 hour 5 minutes and
+`1s4h5` means 4 hours 5 minutes 1 second. The maximum is 100 years.
 
 The duration is the first word, and everything after it is the optional message,
 so `/timer 3h2s something I want` notifies you with `something I want`. When the

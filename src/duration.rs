@@ -1,8 +1,10 @@
 //! Duration parsing and formatting.
 //!
 //! Units: y (365 days), d, h, m, s. Units may appear in any order and may
-//! repeat. A bare number after a unit takes the next smaller unit, so 1h5 is
-//! 1 hour 5 minutes and 1s4h is 1 second 4 hours. A lone number means minutes.
+//! repeat. Numbers can be decimals with `.` or `,`, and the total rounds to
+//! the nearest second. A bare number after a unit takes the next smaller
+//! unit, so 1h5 is 1 hour 5 minutes and 1s4h is 1 second 4 hours. A lone
+//! number means minutes.
 
 use std::fmt::Write;
 
@@ -15,6 +17,9 @@ const WEEK: i64 = 7 * DAY;
 const MONTH: i64 = 30 * DAY;
 const YEAR: i64 = 365 * DAY;
 const MAX_SECONDS: i64 = 100 * YEAR;
+
+const FRACTION_SCALE: i128 = 1_000_000_000_000_000_000;
+const HALF_SCALE: i128 = 500_000_000_000_000_000;
 
 const fn unit_seconds(unit: char) -> Option<i64> {
     match unit {
@@ -37,11 +42,16 @@ const fn next_unit(unit: char) -> Option<char> {
     }
 }
 
+/// A number scaled by `FRACTION_SCALE`, so eighteen decimals fit exactly.
+struct Number {
+    scaled: i128,
+}
+
 #[must_use]
 pub fn parse(input: &str) -> Option<i64> {
     let bytes = input.as_bytes();
     let mut index: usize = 0;
-    let mut total: i64 = 0;
+    let mut total: i128 = 0;
     let mut last = None;
     while let Some(&byte) = bytes.get(index) {
         if byte.is_ascii_whitespace() {
@@ -60,32 +70,85 @@ pub fn parse(input: &str) -> Option<i64> {
             ),
         };
         index = next;
-        total = total.checked_add(value.checked_mul(unit_seconds(unit)?)?)?;
+        total = total.checked_add(
+            value.scaled.checked_mul(i128::from(unit_seconds(unit)?))?,
+        )?;
         last = Some(unit);
     }
 
-    if total <= 0 || total > MAX_SECONDS {
+    let seconds = total.checked_add(HALF_SCALE)?.checked_div(FRACTION_SCALE)?;
+    if seconds <= 0 || seconds > i128::from(MAX_SECONDS) {
         return None;
     }
-    Some(total)
+    i64::try_from(seconds).ok()
 }
 
-fn read_number(bytes: &[u8], index: &mut usize) -> Option<i64> {
-    let mut value: i64 = 0;
+const fn is_separator(byte: u8) -> bool {
+    byte == b'.' || byte == b','
+}
+
+fn read_number(bytes: &[u8], index: &mut usize) -> Option<Number> {
+    let mut whole: i128 = 0;
     let mut seen = false;
     while let Some(&byte) = bytes.get(*index) {
         if byte.is_ascii_whitespace() {
             *index = index.saturating_add(1);
         } else if byte.is_ascii_digit() {
-            let digit = i64::from(byte.saturating_sub(b'0'));
-            value = value.checked_mul(10)?.checked_add(digit)?;
+            let digit = i128::from(byte.saturating_sub(b'0'));
+            whole = whole.checked_mul(10)?.checked_add(digit)?;
             seen = true;
             *index = index.saturating_add(1);
         } else {
             break;
         }
     }
-    seen.then_some(value)
+    let separator = bytes.get(*index).copied().is_some_and(is_separator);
+    let (fraction, factor) = if separator {
+        let (fraction, factor) = read_fraction(bytes, index)?;
+        if bytes.get(*index).copied().is_some_and(is_separator) {
+            return None;
+        }
+        (fraction, factor)
+    } else {
+        if !seen {
+            return None;
+        }
+        (0, FRACTION_SCALE)
+    };
+
+    Some(Number {
+        scaled: whole
+            .checked_mul(FRACTION_SCALE)?
+            .checked_add(fraction.checked_mul(factor)?)?,
+    })
+}
+
+/// Reads up to eighteen decimals as a fraction of a unit, with the factor that
+/// scales it to `FRACTION_SCALE`.
+fn read_fraction(bytes: &[u8], index: &mut usize) -> Option<(i128, i128)> {
+    let mut at = index.saturating_add(1);
+    let mut fraction: i128 = 0;
+    let mut factor = FRACTION_SCALE;
+    let mut seen = false;
+    while let Some(&byte) = bytes.get(at) {
+        let Some(digit) = byte
+            .is_ascii_digit()
+            .then(|| i128::from(byte.saturating_sub(b'0')))
+        else {
+            break;
+        };
+        seen = true;
+        if factor > 1 {
+            fraction = fraction.checked_mul(10)?.checked_add(digit)?;
+            factor = factor.checked_div(10)?;
+        }
+        at = at.saturating_add(1);
+    }
+    if !seen {
+        return None;
+    }
+    *index = at;
+    Some((fraction, factor))
 }
 
 fn unit_at(bytes: &[u8], index: usize) -> Option<(char, usize)> {
@@ -119,7 +182,7 @@ pub fn split(text: &str) -> Option<(i64, Option<String>)> {
         byte.is_ascii_digit()
             || matches!(
                 byte.to_ascii_lowercase(),
-                b'y' | b'd' | b'h' | b'm' | b's'
+                b'y' | b'd' | b'h' | b'm' | b's' | b'.' | b','
             )
     });
     if continues && let Some(seconds) = parse(input) {
@@ -498,8 +561,39 @@ mod tests {
     }
 
     #[test]
+    fn parse_accepts_decimal_units() {
+        assert_eq!(parse("2.193h"), Some(7_895));
+        assert_eq!(parse("2,193h"), Some(7_895));
+        assert_eq!(parse("2,19h"), Some(7_884));
+        assert_eq!(parse("2h2.5m"), Some(7_350));
+        assert_eq!(parse("1h2,5m"), Some(3_750));
+        assert_eq!(parse("1.5h"), Some(5_400));
+        assert_eq!(parse("0.5m"), Some(30));
+        assert_eq!(parse(".5h"), Some(1_800));
+        assert_eq!(parse(",5h"), Some(1_800));
+        assert_eq!(parse("1.5"), Some(90));
+        assert_eq!(parse("1.5s"), Some(2));
+        assert_eq!(parse("1.4s"), Some(1));
+        assert_eq!(parse("2.5 m"), Some(150));
+        assert_eq!(parse("1.5h2,5m"), Some(5_550));
+        assert_eq!(parse("1.5 2"), Some(92));
+        assert_eq!(parse("1h.5m"), Some(3_630));
+        assert_eq!(parse("0.0000000159y"), Some(1));
+        assert_eq!(parse("0.0000000158y"), None);
+    }
+
+    #[test]
+    fn parse_rejects_broken_decimals() {
+        for input in
+            ["1.h", "1,h", ".", ",", "1..5h", "1,,5h", "1.5.5h", "1,5,5h"]
+        {
+            assert_eq!(parse(input), None, "{input}");
+        }
+    }
+
+    #[test]
     fn parse_rejects_bad_input() {
-        for input in ["", "abc", "0", "1x", "1.5h", "1s5", "101y"] {
+        for input in ["", "abc", "0", "1x", "1s5", "101y"] {
             assert_eq!(parse(input), None, "{input}");
         }
     }
@@ -518,6 +612,27 @@ mod tests {
         assert_eq!(split("1h5 30"), Some((35_400, None)));
         assert_eq!(split(""), None);
         assert_eq!(split("nope"), None);
+    }
+
+    #[test]
+    fn split_accepts_decimal_durations_and_messages() {
+        assert_eq!(split("2.193h"), Some((7_895, None)));
+        assert_eq!(split("2,19h"), Some((7_884, None)));
+        assert_eq!(split("2h2.5m"), Some((7_350, None)));
+        assert_eq!(
+            split("2.193h wake up"),
+            Some((7_895, Some("wake up".to_owned())))
+        );
+        assert_eq!(
+            split("2,19h wake up"),
+            Some((7_884, Some("wake up".to_owned())))
+        );
+        assert_eq!(
+            split("1.5 walk the dog"),
+            Some((90, Some("walk the dog".to_owned())))
+        );
+        assert_eq!(split("1h .5m"), Some((3_630, None)));
+        assert_eq!(split("1h ,5m"), Some((3_630, None)));
     }
 
     #[test]

@@ -688,6 +688,31 @@ fn panel_renders_the_published_list() {
 }
 
 #[test]
+fn panel_render_tick_guards_the_cached_window() {
+    let root = scratch("ui-panel-tick");
+    let mut helper = Helper::start(&root);
+    let state = json!({ "timers": [{
+        "id": "one",
+        "seconds": 120,
+        "label": "2m",
+        "message": "focus",
+        "paused": false,
+        "endsAt": NOW + 120_000
+    }] });
+    helper
+        .state(state, json!({}))
+        .call("panel", "open", json!({}));
+    let ops = helper.now(NOW + 61_000).call("panel", "render", json!({}));
+    let tree = ops
+        .iter()
+        .find(|op| op["op"] == json!("panel_render"))
+        .expect("panel render on tick");
+    assert!(tree["tree"].to_string().contains("1m"));
+
+    drop(helper);
+}
+
+#[test]
 fn panel_reports_an_invalid_duration() {
     let root = scratch("ui-panel-error");
     let mut helper = Helper::start(&root);

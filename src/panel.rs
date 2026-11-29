@@ -1,8 +1,6 @@
 //! Timed panel: list timers, pause or resume them, stop them, and start new
 //! ones.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::mem;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -12,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::duration;
 use crate::i18n::tr;
+use crate::math::quotient;
 use crate::sync::lock;
 use crate::timer::{self, Clock, Timer, message_or_label};
 use crate::urgency::{self, Colors, State};
@@ -41,6 +40,8 @@ struct PanelMemo {
     timers: Vec<Timer>,
     tokens: Vec<u64>,
     scratch: Vec<u64>,
+    valid_until: Option<i64>,
+    last_now: Option<i64>,
 }
 
 impl Panel {
@@ -62,6 +63,8 @@ impl Panel {
                 timers: Vec::new(),
                 tokens: Vec::new(),
                 scratch: Vec::new(),
+                valid_until: None,
+                last_now: None,
             },
         }
     }
@@ -72,6 +75,10 @@ static PANEL: Mutex<Panel> = Mutex::new(Panel::new());
 /// Skips a render whose rows would draw exactly the same tree. The state,
 /// theme, input box, and the time each row displays are the only inputs the
 /// panel uses, so a cheap token list can decide before the tree is built.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one memo pass compares state, controls, display inputs, and deadlines"
+)]
 fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     let clock = view.clock;
     let memo = &mut panel.memo;
@@ -79,17 +86,21 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     let revision = timer::state_revision(ctx);
     let state_changed = match (memo.revision, revision) {
         (Some(previous), Some(current)) => previous != current,
-        _ => memo.state.as_ref() != state,
+        _ => {
+            memo.state.as_ref() != state
+                || (memo.revision.is_some() && revision.is_none())
+        }
     };
     if state_changed {
         memo.revision = revision;
-        memo.state = state.cloned();
+        memo.state = revision.is_none().then(|| state.cloned()).flatten();
         memo.timers = timer::list(ctx);
     }
-    if ctx.event != "render" || !panel.open {
+    if !panel.open {
         memo.valid = false;
         return false;
     }
+    let forced = ctx.event != "render";
 
     let colors_changed = memo.colors.as_ref() != Some(view.colors);
     if colors_changed {
@@ -108,12 +119,45 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
         memo.input_key = panel.input_key;
         memo.error = panel.error.clone();
     }
-    if state_changed || colors_changed || formats_changed || controls_changed {
+    if forced
+        || state_changed
+        || colors_changed
+        || formats_changed
+        || controls_changed
+    {
         memo.valid = false;
     }
+    let monotonic = memo.last_now.is_none_or(|last| clock.now >= last);
+    if monotonic
+        && memo.valid
+        && memo.valid_until.is_some_and(|until| clock.now < until)
+    {
+        return true;
+    }
 
-    let rows = collect_rows(&memo.timers, view);
-    row_tokens(&rows, &mut memo.scratch);
+    let now = clock.now;
+    let mut delay = i64::MAX;
+    memo.scratch.clear();
+    for timer in &memo.timers {
+        let remaining = timer.remaining_ms(now);
+        let state = State::of_remaining(timer, remaining).token();
+        let long = u64::from(
+            remaining > duration::DAY.saturating_sub(1).saturating_mul(1_000),
+        );
+        memo.scratch.push(
+            u64::from(timer.fraction_step_ms(remaining, PANEL_STEPS))
+                | ((state | (long << 2)) << 16),
+        );
+        memo.scratch
+            .push(duration::approx_detailed_token_ms(remaining));
+        if let Some(next) =
+            next_row_change_ms(timer, remaining, view.colors.use_urgency)
+        {
+            delay = delay.min(next);
+        }
+    }
+    memo.last_now = Some(now);
+    memo.valid_until = Some(now.saturating_add(delay));
 
     if memo.valid && memo.scratch == memo.tokens {
         return true;
@@ -121,6 +165,44 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     mem::swap(&mut memo.scratch, &mut memo.tokens);
     memo.valid = true;
     false
+}
+fn next_row_change_ms(
+    timer: &Timer,
+    remaining: i64,
+    use_urgency: bool,
+) -> Option<i64> {
+    if timer.paused {
+        return None;
+    }
+    let mut next = duration::next_detailed_change_ms(remaining);
+    next =
+        min_change(next, timer.next_fraction_step_ms(remaining, PANEL_STEPS));
+    let date_boundary = duration::DAY.saturating_sub(1).saturating_mul(1_000);
+    next = change_after(next, remaining, date_boundary);
+    if !use_urgency {
+        return next;
+    }
+    let total = timer.seconds.saturating_mul(1_000);
+    for share in [State::WARNING_PERCENT, State::URGENT_PERCENT] {
+        let threshold =
+            quotient(total.saturating_mul(share).saturating_add(99), 100);
+        next = change_after(next, remaining, threshold);
+    }
+    next
+}
+
+fn min_change(current: Option<i64>, candidate: Option<i64>) -> Option<i64> {
+    current.into_iter().chain(candidate).min()
+}
+
+fn change_after(
+    current: Option<i64>,
+    remaining: i64,
+    boundary: i64,
+) -> Option<i64> {
+    let candidate =
+        (remaining > boundary).then(|| remaining.saturating_sub(boundary));
+    min_change(current, candidate)
 }
 
 /// Handles one panel event.
@@ -149,13 +231,14 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
             }
             Ok(Vec::new())
         }
-        _ => {
+        "render" | "config_changed" | "refresh" | "outputs_changed" => {
             if panel.open {
                 Ok(render(ctx, &mut panel))
             } else {
                 Ok(Vec::new())
             }
         }
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -173,7 +256,6 @@ struct Row<'a> {
     step: u16,
     time: String,
     role: String,
-    long: bool,
 }
 
 fn collect_rows<'a>(timers: &'a [Timer], view: &View<'_>) -> Vec<Row<'a>> {
@@ -183,30 +265,15 @@ fn collect_rows<'a>(timers: &'a [Timer], view: &View<'_>) -> Vec<Row<'a>> {
         .map(|timer| {
             let remaining = timer.remaining_ms(now);
             let state = State::of_remaining(timer, remaining);
-            let long = remaining
-                > duration::DAY.saturating_sub(1).saturating_mul(1_000);
             Row {
                 timer,
                 state,
                 step: timer.fraction_step_ms(remaining, PANEL_STEPS),
                 time: duration::approx_detailed(timer.remaining_seconds(now)),
                 role: state.role(view.colors),
-                long,
             }
         })
         .collect()
-}
-
-fn row_tokens(rows: &[Row<'_>], scratch: &mut Vec<u64>) {
-    scratch.clear();
-    for row in rows {
-        let state = row.state.token();
-        let long = u64::from(row.long);
-        scratch.push(u64::from(row.step) | ((state | (long << 2)) << 16));
-        let mut hasher = DefaultHasher::new();
-        row.time.hash(&mut hasher);
-        scratch.push(hasher.finish());
-    }
 }
 
 fn render(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
@@ -433,9 +500,7 @@ fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
     let name = ctx.payload_str("name").unwrap_or_default();
 
     if let Some(id) = name.strip_prefix("toggle:") {
-        let timers = timer::list(ctx);
-        let timer = timers.iter().find(|timer| timer.id == id);
-        return timer::toggle(ctx, timer).into_iter().collect();
+        return timer::toggle_id(ctx, id).into_iter().collect();
     }
     if let Some(id) = name.strip_prefix("stop:") {
         return vec![timer::send(ctx, json!({ "action": "stop", "id": id }))];
@@ -669,6 +734,55 @@ mod tests {
                 .expect("op")
                 .to_string()
                 .contains("13h 29m")
+        }));
+    }
+
+    #[test]
+    fn memo_repaints_when_the_clock_moves_backward() {
+        let now: i64 = 1_800_000_000_000;
+        urgency::store_colors(Some(&json!({ "useUrgency": true })));
+        let state = json!({ "timers": [{
+            "id": "one",
+            "seconds": 120,
+            "label": "2m",
+            "paused": false,
+            "endsAt": now + 120_000
+        }] });
+        let host = json!({ "now_ms": now });
+        let mut panel = Panel::new();
+        panel.open = true;
+        panel.input_key = 1;
+
+        let first = test_context::context(
+            "render",
+            json!({}),
+            state.clone(),
+            host.clone(),
+        );
+        let ops = render(&first, &mut panel);
+        assert!(ops.iter().any(|op| {
+            serde_json::to_value(op)
+                .expect("op")
+                .to_string()
+                .contains("2m")
+        }));
+
+        let mut later = test_context::context("render", json!({}), state, host);
+        later.now_ms = now.saturating_add(61_000);
+        let ops = render(&later, &mut panel);
+        assert!(ops.iter().any(|op| {
+            serde_json::to_value(op)
+                .expect("op")
+                .to_string()
+                .contains("1m")
+        }));
+
+        let ops = render(&first, &mut panel);
+        assert!(ops.iter().any(|op| {
+            serde_json::to_value(op)
+                .expect("op")
+                .to_string()
+                .contains("2m")
         }));
     }
 }

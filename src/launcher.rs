@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::duration;
 use crate::i18n::tr;
 use crate::sync::lock;
-use crate::timer::{self, Clock, Timer};
+use crate::timer::{self, Clock, Timer, message_or_label};
 
 #[derive(Default)]
 struct RowCache {
@@ -31,6 +31,37 @@ struct RowCache {
     time: String,
     date: String,
     rows: Vec<Value>,
+}
+
+impl RowCache {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the cache lookup needs the query, state revision, and clock"
+    )]
+    fn hit(
+        &mut self,
+        name: &str,
+        revision: Option<i64>,
+        state: Option<&Value>,
+        clock: &Clock,
+    ) -> Option<Vec<Value>> {
+        if self.query != name
+            || match (self.revision, revision) {
+                (Some(previous), Some(current)) => previous != current,
+                _ => self.state.as_ref() != state,
+            }
+            || self.time != clock.time
+            || self.date != clock.date
+        {
+            return None;
+        }
+        tokens_into(&self.timers, clock.now, &mut self.scratch);
+        if self.scratch == self.tokens {
+            return Some(self.rows.clone());
+        }
+        mem::swap(&mut self.tokens, &mut self.scratch);
+        None
+    }
 }
 
 struct Launcher {
@@ -50,6 +81,21 @@ impl Launcher {
 static LAUNCHER: Mutex<Launcher> = Mutex::new(Launcher::new());
 
 static GLOBAL: Mutex<bool> = Mutex::new(false);
+
+fn results(text: String, rows: Vec<Value>) -> Vec<Op> {
+    vec![Op::LauncherResults { text, rows }]
+}
+
+fn take_suppression(source: &str, suppressed: &mut bool) -> bool {
+    let skip = source == "state" && *suppressed;
+    *suppressed = false;
+    skip
+}
+
+const fn set_suppression(suppressed: &mut bool, ops: &[Op]) {
+    *suppressed = !ops.is_empty();
+}
+
 /// Handles one launcher event.
 ///
 /// # Errors
@@ -60,20 +106,18 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
             let text = ctx.payload_str("text").unwrap_or_default();
             let source = ctx.payload_str("source").unwrap_or_default();
             let mut launcher = lock(&LAUNCHER);
-            let suppressed = launcher.suppressed;
-            launcher.suppressed = false;
-            if source == "state" && suppressed {
+            if take_suppression(&source, &mut launcher.suppressed) {
                 return Ok(Vec::new());
             }
             let rows = rows(ctx, &text, &mut launcher.cache);
-            Ok(vec![Op::LauncherResults { text, rows }])
+            Ok(results(text, rows))
         }
         "activate" => {
             let id = ctx.payload_str("id").unwrap_or_default();
             let ops = activate(ctx, &id);
             // The original clears its query after sending a command so the
             // following state change does not redraw stale rows.
-            lock(&LAUNCHER).suppressed = !ops.is_empty();
+            set_suppression(&mut lock(&LAUNCHER).suppressed, &ops);
             Ok(ops)
         }
         _ => Ok(Vec::new()),
@@ -90,29 +134,23 @@ pub fn global(ctx: &Context) -> Result<Vec<Op>> {
             let text = ctx.payload_str("text").unwrap_or_default();
             let source = ctx.payload_str("source").unwrap_or_default();
             let mut suppressed = lock(&GLOBAL);
-            let skip = source == "state" && *suppressed;
-            *suppressed = false;
+            let skip = take_suppression(&source, &mut suppressed);
             drop(suppressed);
             if skip || !ctx.config_bool("always_available", false) {
-                return Ok(vec![Op::LauncherResults {
-                    text,
-                    rows: Vec::new(),
-                }]);
+                return Ok(results(text, Vec::new()));
             }
             let query = text.trim_ascii();
             if duration::split(query).is_none() {
-                return Ok(vec![Op::LauncherResults {
-                    text,
-                    rows: Vec::new(),
-                }]);
+                return Ok(results(text, Vec::new()));
             }
-            let rows = vec![start_row(ctx, query)];
-            Ok(vec![Op::LauncherResults { text, rows }])
+            let row = start_row(ctx, query);
+            Ok(results(text, vec![row]))
         }
         "activate" => {
             let id = ctx.payload_str("id").unwrap_or_default();
             let ops = activate(ctx, &id);
-            *lock(&GLOBAL) = !ops.is_empty();
+            let mut suppressed = lock(&GLOBAL);
+            set_suppression(&mut suppressed, &ops);
             Ok(ops)
         }
         _ => Ok(Vec::new()),
@@ -125,9 +163,7 @@ struct Action<'a> {
 }
 
 fn title(ctx: &Context, timer: &Timer) -> String {
-    timer.message.clone().unwrap_or_else(|| {
-        tr(ctx, "launcher.timer", &[("duration", timer.label.clone())])
-    })
+    message_or_label(ctx, timer, "launcher.timer")
 }
 
 fn count_text(ctx: &Context, count: usize) -> String {
@@ -244,20 +280,11 @@ fn rows_for(
     let clock = Clock::read(ctx);
     let revision = timer::state_revision(ctx);
     let state = ctx.state.get("timers");
-    if let Some(hit) = cache.as_mut()
-        && hit.query == name
-        && match (hit.revision, revision) {
-            (Some(previous), Some(current)) => previous == current,
-            _ => hit.state.as_ref() == state,
-        }
-        && hit.time == clock.time
-        && hit.date == clock.date
+    if let Some(rows) = cache
+        .as_mut()
+        .and_then(|entry| entry.hit(name, revision, state, &clock))
     {
-        tokens_into(&hit.timers, clock.now, &mut hit.scratch);
-        if hit.scratch == hit.tokens {
-            return hit.rows.clone();
-        }
-        mem::swap(&mut hit.tokens, &mut hit.scratch);
+        return rows;
     }
 
     let timers = timer::list(ctx);

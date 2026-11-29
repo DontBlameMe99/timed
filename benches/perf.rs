@@ -224,6 +224,22 @@ impl Harness {
         }
     }
 
+    fn update_timer_label(&mut self) {
+        if let Some(timer) = self
+            .ctx
+            .state
+            .get_mut("timers")
+            .and_then(Value::as_array_mut)
+            .and_then(|timers| timers.first_mut())
+            && let Some(object) = timer.as_object_mut()
+        {
+            object.insert(
+                "label".to_owned(),
+                json!(format!("tick {}", self.step)),
+            );
+        }
+    }
+
     fn dispatch(&mut self, case: &str) -> Vec<Op> {
         self.step = self.step.saturating_add(1);
         self.ctx.now_ms = NOW.saturating_add(self.step.saturating_mul(1_000));
@@ -242,36 +258,7 @@ impl Harness {
             }
         }
         match case {
-            "widget_redraw" => {
-                if let Some(timer) = self
-                    .ctx
-                    .state
-                    .get_mut("timers")
-                    .and_then(Value::as_array_mut)
-                    .and_then(|timers| timers.first_mut())
-                    && let Some(object) = timer.as_object_mut()
-                {
-                    object.insert(
-                        "label".to_owned(),
-                        json!(format!("tick {}", self.step)),
-                    );
-                }
-            }
-            "panel_redraw" => {
-                if let Some(timer) = self
-                    .ctx
-                    .state
-                    .get_mut("timers")
-                    .and_then(Value::as_array_mut)
-                    .and_then(|timers| timers.first_mut())
-                    && let Some(object) = timer.as_object_mut()
-                {
-                    object.insert(
-                        "label".to_owned(),
-                        json!(format!("tick {}", self.step)),
-                    );
-                }
-            }
+            "widget_redraw" | "panel_redraw" => self.update_timer_label(),
             "service_commit" => {
                 "host_callback".clone_into(&mut self.ctx.event);
                 let action = if self.step.checked_rem(2) == Some(1) {

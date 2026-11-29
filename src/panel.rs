@@ -1,6 +1,8 @@
 //! Timed panel: list timers, pause or resume them, stop them, and start new
 //! ones.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::mem;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -11,7 +13,7 @@ use serde_json::{Value, json};
 use crate::duration;
 use crate::i18n::tr;
 use crate::sync::lock;
-use crate::timer::{self, Clock, Timer};
+use crate::timer::{self, Clock, Timer, message_or_label};
 use crate::urgency::{self, Colors, State};
 
 /// The progress bar is drawn in `1 / PANEL_STEPS` of the timer. At the panel
@@ -110,21 +112,8 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
         memo.valid = false;
     }
 
-    let now = clock.now;
-    memo.scratch.clear();
-    for timer in &memo.timers {
-        let remaining = timer.remaining_ms(now);
-        let state = State::of_remaining(timer, remaining).token();
-        let long = u64::from(
-            remaining > duration::DAY.saturating_sub(1).saturating_mul(1_000),
-        );
-        memo.scratch.push(
-            u64::from(timer.fraction_step_ms(remaining, PANEL_STEPS))
-                | ((state | (long << 2)) << 16),
-        );
-        memo.scratch
-            .push(duration::approx_detailed_token_ms(remaining));
-    }
+    let rows = collect_rows(&memo.timers, view);
+    row_tokens(&rows, &mut memo.scratch);
 
     if memo.valid && memo.scratch == memo.tokens {
         return true;
@@ -184,6 +173,7 @@ struct Row<'a> {
     step: u16,
     time: String,
     role: String,
+    long: bool,
 }
 
 fn collect_rows<'a>(timers: &'a [Timer], view: &View<'_>) -> Vec<Row<'a>> {
@@ -193,15 +183,30 @@ fn collect_rows<'a>(timers: &'a [Timer], view: &View<'_>) -> Vec<Row<'a>> {
         .map(|timer| {
             let remaining = timer.remaining_ms(now);
             let state = State::of_remaining(timer, remaining);
+            let long = remaining
+                > duration::DAY.saturating_sub(1).saturating_mul(1_000);
             Row {
                 timer,
                 state,
                 step: timer.fraction_step_ms(remaining, PANEL_STEPS),
                 time: duration::approx_detailed(timer.remaining_seconds(now)),
                 role: state.role(view.colors),
+                long,
             }
         })
         .collect()
+}
+
+fn row_tokens(rows: &[Row<'_>], scratch: &mut Vec<u64>) {
+    scratch.clear();
+    for row in rows {
+        let state = row.state.token();
+        let long = u64::from(row.long);
+        scratch.push(u64::from(row.step) | ((state | (long << 2)) << 16));
+        let mut hasher = DefaultHasher::new();
+        row.time.hash(&mut hasher);
+        scratch.push(hasher.finish());
+    }
 }
 
 fn render(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
@@ -386,9 +391,7 @@ fn action_button(
 }
 
 fn title(ctx: &Context, timer: &Timer) -> String {
-    timer.message.clone().unwrap_or_else(|| {
-        tr(ctx, "panel.timer", &[("duration", timer.label.clone())])
-    })
+    message_or_label(ctx, timer, "panel.timer")
 }
 
 fn subtitle(ctx: &Context, timer: &Timer, clock: &Clock) -> String {

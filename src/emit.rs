@@ -151,19 +151,21 @@ fn failure(message: &str) -> ExitCode {
 fn emit(dir: &Path, helper: &str) -> io::Result<()> {
     build_plugin().emit(dir, helper)?;
 
-    let path = dir.join("lib/bridge.luau");
-    let source = fs::read_to_string(&path)?;
-    let fixed = prune_bridge(&source)?;
-    if fixed != source {
-        fs::write(&path, fixed)?;
-    }
-    let panel = dir.join("panel.luau");
-    let source = fs::read_to_string(&panel)?;
-    let fixed = prune_panel(&source)?;
-    if fixed != source {
-        fs::write(&panel, fixed)?;
-    }
+    rewrite_file(&dir.join("lib/bridge.luau"), prune_bridge)?;
+    rewrite_file(&dir.join("panel.luau"), prune_panel)?;
 
+    Ok(())
+}
+
+fn rewrite_file(
+    path: &Path,
+    transform: fn(&str) -> io::Result<String>,
+) -> io::Result<()> {
+    let source = fs::read_to_string(path)?;
+    let fixed = transform(&source)?;
+    if fixed != source {
+        fs::write(path, fixed)?;
+    }
     Ok(())
 }
 
@@ -273,7 +275,10 @@ fn replace_function(
             "cannot find the end of {start_marker}"
         )));
     };
-    let end = start.saturating_add(offset).saturating_add(4);
+    // Keep the marker's trailing newline; it belongs to the text after the function.
+    let end = start
+        .saturating_add(offset)
+        .saturating_add(end_marker.len().saturating_sub(1));
     source.replace_range(start..end, replacement);
     Ok(())
 }

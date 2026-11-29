@@ -103,6 +103,26 @@ impl Timer {
         u16::try_from(step).unwrap_or(0)
     }
 
+    pub(crate) fn next_fraction_step_ms(
+        &self,
+        remaining: i64,
+        steps: u16,
+    ) -> Option<i64> {
+        let step = i64::from(self.fraction_step_ms(remaining, steps));
+        if step == 0 {
+            return None;
+        }
+        let total = self.seconds.saturating_mul(1_000);
+        let total_steps = i64::from(steps);
+        let boundary = quotient(
+            total
+                .saturating_mul(step.saturating_mul(2).saturating_sub(1))
+                .saturating_sub(1),
+            total_steps.saturating_mul(2),
+        );
+        (boundary < remaining).then_some(remaining.saturating_sub(boundary))
+    }
+
     /// Whether `fraction` of the timer is at or below `share`, in percent.
     #[must_use]
     pub fn within(&self, now: i64, share: i64) -> bool {
@@ -265,8 +285,26 @@ pub fn start_command(ctx: &Context, seconds: i64, message: Option<&str>) -> Op {
 #[must_use]
 pub fn toggle(ctx: &Context, timer: Option<&Timer>) -> Option<Op> {
     let entry = timer?;
-    let action = if entry.paused { "resume" } else { "pause" };
-    Some(send(ctx, json!({ "action": action, "id": entry.id })))
+    Some(toggle_command(ctx, entry.paused, &entry.id))
+}
+
+#[must_use]
+pub fn toggle_id(ctx: &Context, id: &str) -> Option<Op> {
+    let paused = ctx
+        .state
+        .get("timers")?
+        .as_array()?
+        .iter()
+        .find(|timer| timer.get("id").and_then(Value::as_str) == Some(id))?
+        .get("paused")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(toggle_command(ctx, paused, id))
+}
+
+fn toggle_command(ctx: &Context, paused: bool, id: &str) -> Op {
+    let action = if paused { "resume" } else { "pause" };
+    send(ctx, json!({ "action": action, "id": id }))
 }
 
 #[cfg(test)]
@@ -399,5 +437,23 @@ mod tests {
                 "endsAt": 601_000
             }]})
         );
+    }
+
+    #[test]
+    fn toggle_id_defaults_a_missing_paused_flag_to_running() {
+        let ctx = test_context::context(
+            "action",
+            json!({}),
+            json!({ "timers": [{
+                "id": "one",
+                "seconds": 60,
+                "label": "1m"
+            }] }),
+            json!({}),
+        );
+        let op = toggle_id(&ctx, "one").expect("command");
+        let value = serde_json::to_value(op).expect("op");
+        assert_eq!(value["value"]["action"], json!("pause"));
+        assert_eq!(value["value"]["id"], json!("one"));
     }
 }

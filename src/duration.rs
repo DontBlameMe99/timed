@@ -494,38 +494,74 @@ fn two_units(first: (i64, &str), second: (i64, &str)) -> String {
 #[must_use]
 pub(crate) fn next_detailed_change_ms(remaining_ms: i64) -> Option<i64> {
     let clamped_remaining_ms = remaining_ms.max(0);
-    let current_token = detailed_token(Detailed::of_ms(clamped_remaining_ms));
-    if clamped_remaining_ms == 0
-        || detailed_token(Detailed::of_ms(0)) == current_token
+    let current = Detailed::of_ms(clamped_remaining_ms);
+    let token = detailed_token(current);
+    if clamped_remaining_ms == 0 || detailed_token(Detailed::of_ms(0)) == token
     {
         return None;
     }
 
-    let mut probe_ms = 1;
-    while probe_ms < clamped_remaining_ms
-        && detailed_token(Detailed::of_ms(
-            clamped_remaining_ms.saturating_sub(probe_ms),
-        )) == current_token
+    if let Some(boundary) = detailed_change_boundary(current)
+        && boundary < clamped_remaining_ms
+        && detailed_token(Detailed::of_ms(boundary)) != token
+        && detailed_token(Detailed::of_ms(boundary.saturating_add(1))) == token
     {
-        probe_ms = probe_ms.saturating_mul(2);
+        return Some(clamped_remaining_ms.saturating_sub(boundary));
     }
-    let mut first_changed_ms = probe_ms.min(clamped_remaining_ms);
-    let mut last_unchanged_ms = quotient(probe_ms, 2);
-    while last_unchanged_ms.saturating_add(1) < first_changed_ms {
-        let middle_ms = last_unchanged_ms.saturating_add(quotient(
-            first_changed_ms.saturating_sub(last_unchanged_ms),
-            2,
-        ));
-        if detailed_token(Detailed::of_ms(
-            clamped_remaining_ms.saturating_sub(middle_ms),
-        )) == current_token
+
+    Some(search_detailed_change_ms(clamped_remaining_ms, token))
+}
+
+fn detailed_change_boundary(time: Detailed) -> Option<i64> {
+    let (units, unit_ms) = match time {
+        Detailed::Minutes(value) if value > 1 => (value, MINUTE * 1_000),
+        Detailed::Minutes(_) => return None,
+        Detailed::Hours(hours, minutes) => {
+            (hours.checked_mul(60)?.checked_add(minutes)?, MINUTE * 1_000)
+        }
+        Detailed::Days(days, hours) => {
+            (days.checked_mul(24)?.checked_add(hours)?, HOUR * 1_000)
+        }
+        Detailed::Weeks(weeks, days) => {
+            (weeks.checked_mul(7)?.checked_add(days)?, DAY * 1_000)
+        }
+        Detailed::Months(months, weeks) => (
+            months.checked_mul(30)?.checked_add(weeks.checked_mul(7)?)?,
+            DAY * 1_000,
+        ),
+        Detailed::Years(years, months) => (
+            years
+                .checked_mul(365)?
+                .checked_add(months.checked_mul(30)?)?,
+            DAY * 1_000,
+        ),
+    };
+    units
+        .checked_mul(unit_ms)?
+        .checked_sub(unit_ms.checked_div(2)?.checked_add(1_000)?)
+}
+
+fn search_detailed_change_ms(remaining: i64, token: u64) -> i64 {
+    let mut step = 1;
+    while step < remaining
+        && detailed_token(Detailed::of_ms(remaining.saturating_sub(step)))
+            == token
+    {
+        step = step.saturating_mul(2);
+    }
+    let mut high = step.min(remaining);
+    let mut low = quotient(step, 2);
+    while low.saturating_add(1) < high {
+        let middle = low.saturating_add(quotient(high.saturating_sub(low), 2));
+        if detailed_token(Detailed::of_ms(remaining.saturating_sub(middle)))
+            == token
         {
-            last_unchanged_ms = middle_ms;
+            low = middle;
         } else {
-            first_changed_ms = middle_ms;
+            high = middle;
         }
     }
-    Some(first_changed_ms)
+    high
 }
 
 /// Allocation-free identity of `approx_detailed` for milliseconds.
@@ -926,6 +962,69 @@ mod tests {
                     "missed a visible change for {seconds}s"
                 );
             }
+        }
+    }
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the test compares every boundary with the reference search"
+    )]
+    fn direct_detailed_boundary_matches_the_search() {
+        let reference = |raw: i64| {
+            let remaining = raw.max(0);
+            let token = detailed_token(Detailed::of_ms(remaining));
+            if remaining == 0 || detailed_token(Detailed::of_ms(0)) == token {
+                None
+            } else {
+                Some(search_detailed_change_ms(remaining, token))
+            }
+        };
+        for seconds in [
+            1,
+            59,
+            60,
+            61,
+            299,
+            300,
+            3_599,
+            3_600,
+            3_601,
+            82_799,
+            82_800,
+            86_399,
+            86_400,
+            86_401,
+            7 * DAY,
+            30 * DAY,
+            365 * DAY,
+            100 * YEAR,
+            365 * YEAR + 30 * MONTH,
+            i64::MAX - 1,
+            i64::MAX,
+        ] {
+            for offset in -2_000..=2_000 {
+                let remaining =
+                    seconds.saturating_mul(1_000).saturating_add(offset);
+                assert_eq!(
+                    next_detailed_change_ms(remaining),
+                    reference(remaining),
+                    "remaining {remaining}"
+                );
+            }
+        }
+        let mut random = 0x4d59_5df4_d0f3_3173_u64;
+        for _ in 0..20_000 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let remaining =
+                i64::try_from(random & u64::try_from(i64::MAX).unwrap_or(0))
+                    .unwrap_or(0);
+            assert_eq!(
+                next_detailed_change_ms(remaining),
+                reference(remaining),
+                "remaining {remaining}"
+            );
         }
     }
 }

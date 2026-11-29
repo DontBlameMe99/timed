@@ -97,20 +97,19 @@ fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     let revision = timer::state_revision(ctx);
     let state_changed = match (memo.revision, revision) {
         (Some(previous), Some(current)) => previous != current,
-        _ => memo.state.as_ref() != state,
+        _ => {
+            memo.state.as_ref() != state
+                || (memo.revision.is_some() && revision.is_none())
+        }
     };
     if state_changed {
         memo.revision = revision;
-        memo.state = state.cloned();
+        memo.state = revision.is_none().then(|| state.cloned()).flatten();
         memo.timers = timer::list(ctx);
     }
-    if ctx.event != "render"
+    let forced = ctx.event != "render"
         || ctx.render_source() == "load"
-        || ctx.setting("shell.font_family").is_none()
-    {
-        memo.valid = false;
-        return false;
-    }
+        || ctx.setting("shell.font_family").is_none();
 
     let config_changed = memo.config.as_ref() != Some(&ctx.config);
     if config_changed {
@@ -127,11 +126,13 @@ fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
         memo.bar = bar.cloned();
         memo.setting = setting.cloned();
     }
-    if state_changed || config_changed || host_changed {
+    if forced || state_changed || config_changed || host_changed {
         memo.valid = false;
     }
 
     let now = ctx.now_ms;
+    let show_ring = ctx.config_bool("show_progress", true) && !widget.fallback;
+    let use_urgency = ctx.config_bool("use_urgency_colors", true);
     memo.scratch.clear();
     for timer in &memo.timers {
         memo.scratch
@@ -140,10 +141,15 @@ fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     }
     if let Some(nearest) = memo.timers.first() {
         let remaining = nearest.remaining_ms(now);
-        memo.scratch
-            .push(u64::from(nearest.fraction_step_ms(remaining, RING_STEPS)));
-        memo.scratch
-            .push(State::of_remaining(nearest, remaining).token());
+        if show_ring {
+            memo.scratch.push(u64::from(
+                nearest.fraction_step_ms(remaining, RING_STEPS),
+            ));
+        }
+        if use_urgency {
+            memo.scratch
+                .push(State::of_remaining(nearest, remaining).token());
+        }
     }
     memo.scratch
         .push(u64::from(memo.timers.iter().any(|timer| !timer.paused)));
@@ -166,8 +172,15 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
             id: PANEL_ID.to_owned(),
         }]),
         "right_click" => {
-            let timers = timer::list(ctx);
-            Ok(timer::toggle(ctx, timers.first()).into_iter().collect())
+            let id = ctx
+                .state
+                .get("timers")
+                .and_then(Value::as_array)
+                .and_then(|timers| timers.first())
+                .and_then(|timer| timer.get("id"))
+                .and_then(Value::as_str);
+            let op = id.and_then(|entry| timer::toggle_id(ctx, entry));
+            Ok(op.into_iter().collect())
         }
         "exit" => {
             cleanup(&mut lock(&WIDGET));
@@ -178,18 +191,10 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 fn render(ctx: &Context, widget: &mut Widget) -> Vec<Op> {
-    let config = Config::read(ctx);
     if memo_hit(ctx, widget) {
-        let interval = next_interval(
-            &widget.memo.timers,
-            &config,
-            ctx.now_ms,
-            widget.fallback,
-        );
-        let mut ops = Vec::new();
-        set_interval(widget, interval, &mut ops);
-        return ops;
+        return Vec::new();
     }
+    let config = Config::read(ctx);
     let timers = mem::take(&mut widget.memo.timers);
     let ops = render_timers(ctx, widget, &timers, &config);
     widget.memo.timers = timers;
@@ -207,6 +212,7 @@ fn render_timers(
     config: &Config,
 ) -> Vec<Op> {
     let colors = &config.colors;
+
     let mut ops = Vec::new();
 
     if let Some(op) = widget.published.update(colors) {
@@ -243,19 +249,21 @@ fn render_timers(
             show_count: config.show_count,
             colors,
         };
-        let showing =
-            config.show_progress && widget.write_ring(ctx, &ring, &mut ops);
-        if showing {
+        let ring_failed =
+            config.show_progress && !widget.write_ring(ctx, &ring, &mut ops);
+        widget.fallback = ring_failed || !config.show_progress;
+        if ring_failed {
+            widget.memo.valid = false;
+        }
+        if widget.fallback {
+            ops.extend(fallback_tree(&fallback));
+        } else {
             let spec = Label {
                 nearest,
                 vertical,
                 now,
             };
             set_label(widget, label(config, &spec), &mut ops);
-        } else {
-            widget.fallback = true;
-            widget.memo.valid = false;
-            ops.extend(fallback_tree(&fallback));
         }
     }
 
@@ -430,21 +438,7 @@ fn next_urgency_change_ms(
 }
 
 fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
-    let remaining = timer.remaining_ms(now);
-    let step = i64::from(timer.fraction_step_ms(remaining, RING_STEPS));
-    if step == 0 {
-        return None;
-    }
-    let total = timer.seconds.saturating_mul(1_000);
-    let steps = i64::from(RING_STEPS);
-    // The rounded step drops when remaining crosses (step - 1/2) / steps.
-    let boundary = quotient(
-        total
-            .saturating_mul(step.saturating_mul(2).saturating_sub(1))
-            .saturating_sub(1),
-        steps.saturating_mul(2),
-    );
-    (boundary < remaining).then_some(remaining.saturating_sub(boundary))
+    timer.next_fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
 }
 
 struct Fallback<'a> {
@@ -1045,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn memo_hit_recomputes_a_shortened_interval() {
+    fn memo_hit_keeps_the_scheduled_interval() {
         let now: i64 = 1_800_000_000_000;
         let state = json!({ "timers": [{
             "id": "one",
@@ -1074,8 +1068,54 @@ mod tests {
         }));
         ctx.now_ms = now.saturating_add(10);
         let earlier = render(&ctx, &mut widget);
-        assert!(earlier.iter().any(|op| {
-            serde_json::to_value(op).expect("op")["ms"] == json!(1_491)
+        assert!(earlier.is_empty());
+        assert_eq!(widget.interval, Some(1_501));
+
+        ctx.event = "load".to_owned();
+        assert!(!render(&ctx, &mut widget).is_empty());
+        ctx.event = "render".to_owned();
+        assert!(render(&ctx, &mut widget).is_empty());
+    }
+
+    #[test]
+    fn memo_hit_wakes_at_the_next_visible_change() {
+        let now: i64 = 1_800_000_000_000;
+        let state = json!({ "timers": [{
+            "id": "one",
+            "seconds": 120,
+            "label": "2m",
+            "paused": false,
+            "endsAt": now + 120_000
+        }] });
+        let host = json!({
+            "now_ms": now,
+            "bar": { "vertical": false, "output_name": "DP-1" },
+            "colors": {},
+            "setting": { "shell.font_family": "sans-serif" },
+            "timed_state_version": 0,
+        });
+        let mut ctx = test_context::context(
+            "render",
+            json!({ "show_progress": false, "use_urgency_colors": false }),
+            state,
+            host,
+        );
+        let mut widget = Widget::new();
+        let first = render(&ctx, &mut widget);
+        assert!(first.iter().any(|op| {
+            serde_json::to_value(op).expect("op")["ms"] == json!(31_000)
+        }));
+
+        ctx.now_ms = now.saturating_add(30_000);
+        assert!(render(&ctx, &mut widget).is_empty());
+
+        ctx.now_ms = now.saturating_add(32_000);
+        let changed = render(&ctx, &mut widget);
+        assert!(changed.iter().any(|op| {
+            serde_json::to_value(op)
+                .expect("op")
+                .to_string()
+                .contains("1m")
         }));
     }
 }

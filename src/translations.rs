@@ -1,11 +1,18 @@
 //! User-facing strings, keyed by the ids the manifest and the entries
 //! read.
 
+const DURATION_TIMER: &str = "{duration} timer";
+const INVALID_DURATION: &str = "Invalid duration";
+const PAUSE: &str = "Pause";
+const RESUME: &str = "Resume";
+const STOP: &str = "Stop";
+const TIMED: &str = "Timed";
+
 pub const TRANSLATIONS: &[(&str, &str)] = &[
-    ("notify.title", "Timed"),
+    ("notify.title", TIMED),
     ("notify.body", "{duration} timer finished"),
     ("bar.empty", "No timers"),
-    ("bar.timer", "{duration} timer"),
+    ("bar.timer", DURATION_TIMER),
     ("bar.paused", "Paused - {time}"),
     ("settings.show_text.label", "Show time"),
     (
@@ -66,34 +73,34 @@ pub const TRANSLATIONS: &[(&str, &str)] = &[
     ("settings.color.error", "Error"),
     ("settings.color.on_surface", "Text"),
     ("settings.color.on_surface_variant", "Muted text"),
-    ("panel.title", "Timed"),
+    ("panel.title", TIMED),
     ("panel.empty", "No timers running"),
-    ("panel.timer", "{duration} timer"),
+    ("panel.timer", DURATION_TIMER),
     ("panel.ends_at", "Ends at {time}"),
     ("panel.paused_left", "Paused"),
-    ("panel.pause", "Pause"),
-    ("panel.resume", "Resume"),
-    ("panel.stop", "Stop"),
+    ("panel.pause", PAUSE),
+    ("panel.resume", RESUME),
+    ("panel.stop", STOP),
     ("panel.stop_all", "Stop all"),
     ("panel.placeholder", "Duration - e.g. 5m or 2.5h"),
     ("panel.start", "Start"),
-    ("panel.invalid", "Invalid duration"),
+    ("panel.invalid", INVALID_DURATION),
     (
         "launcher.hint",
         "Try 1h5, 1y, 4s10h3m, 2.5h, or 5 for 5 minutes",
     ),
     ("launcher.start", "Start timer {time}"),
     ("launcher.start_new", "Start a new timer"),
-    ("launcher.timer", "{duration} timer"),
+    ("launcher.timer", DURATION_TIMER),
     ("launcher.message", "{duration} - {message}"),
-    ("launcher.stop", "Stop"),
-    ("launcher.pause", "Pause"),
-    ("launcher.resume", "Resume"),
+    ("launcher.stop", STOP),
+    ("launcher.pause", PAUSE),
+    ("launcher.resume", RESUME),
     ("launcher.no_matching", "No timers here"),
     ("launcher.ends_at", "Ends at {time} - {duration}"),
     ("launcher.paused_at", "Paused - {duration} left"),
     ("launcher.stop_all", "Stop all timers"),
     ("launcher.one_timer", "1 timer"),
     ("launcher.active_count", "{count} timers"),
-    ("launcher.invalid", "Invalid duration"),
+    ("launcher.invalid", INVALID_DURATION),
 ];

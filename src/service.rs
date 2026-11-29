@@ -25,8 +25,8 @@ use crate::i18n::tr;
 use crate::math::quotient;
 use crate::sync::lock;
 use crate::timer::{
-    COMMAND_KEY, FILE_NAME, LAST_COMMAND_KEY, STATE_KEY, Timer, seed_sequence,
-    sort,
+    COMMAND_KEY, FILE_NAME, LAST_COMMAND_KEY, STATE_KEY, Timer,
+    message_or_label, seed_sequence, sort,
 };
 
 const MAX_INTERVAL_MS: i64 = 86_400_000;
@@ -238,9 +238,7 @@ fn expire(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) -> bool {
 fn notify_finished(ctx: &Context, timer: &Timer, ops: &mut Vec<Op>) {
     ops.push(Op::Notify {
         title: tr(ctx, "notify.title", &[]),
-        body: timer.message.clone().unwrap_or_else(|| {
-            tr(ctx, "notify.body", &[("duration", timer.label.clone())])
-        }),
+        body: message_or_label(ctx, timer, "notify.body"),
         options: None,
     });
 }
@@ -296,6 +294,55 @@ fn resume_by_id(ctx: &Context, service: &mut Service, id: &str) -> bool {
     timer.ends_at = Some(ctx.now_ms.saturating_add(remaining));
     timer.remaining_ms = None;
     true
+}
+
+fn stop_action(
+    service: &mut Service,
+    id: Option<&str>,
+    ops: &mut Vec<Op>,
+) -> bool {
+    let Some(one) = id else {
+        return false;
+    };
+    let changed = stop_by_id(service, one);
+    if changed {
+        ops.push(Op::log(format!("timed: stopped {one}")));
+    }
+    changed
+}
+
+fn pause_action(
+    ctx: &Context,
+    service: &mut Service,
+    id: Option<&str>,
+) -> (bool, Option<Op>) {
+    let Some(one) = id else {
+        return (false, None);
+    };
+    let changed = pause_by_id(ctx, service, one);
+    let log = changed.then(|| Op::log(format!("timed: paused {one}")));
+    (changed, log)
+}
+
+fn resume_action(
+    ctx: &Context,
+    service: &mut Service,
+    id: Option<&str>,
+) -> (bool, Option<Op>) {
+    let Some(one) = id else {
+        return (false, None);
+    };
+    let changed = resume_by_id(ctx, service, one);
+    let log = changed.then(|| Op::log(format!("timed: resumed {one}")));
+    (changed, log)
+}
+
+fn stop_all_action(service: &mut Service, ops: &mut Vec<Op>) -> bool {
+    let changed = stop_all(service);
+    if changed {
+        ops.push(Op::log("timed: stopped all"));
+    }
+    changed
 }
 
 #[expect(
@@ -375,14 +422,14 @@ fn handle_command(
     }
     service.last_command = sequence;
     ops.push(Op::state(LAST_COMMAND_KEY, Value::from(sequence)));
-    apply(ctx, service, command, ops)
+    apply_command(ctx, service, command, ops)
 }
 
 #[expect(
     clippy::too_many_arguments,
     reason = "the context, the owner, the command, and the op sink"
 )]
-fn apply(
+fn apply_command(
     ctx: &Context,
     service: &mut Service,
     command: &Value,
@@ -405,30 +452,22 @@ fn apply(
                 changed = start_timer(ctx, service, seconds, new, message, ops);
             }
         }
-        "stop" => {
-            changed = id.is_some_and(|one| stop_by_id(service, one));
-            if let Some(one) = id.filter(|_| changed) {
-                ops.push(Op::log(format!("timed: stopped {one}")));
-            }
-        }
+        "stop" => changed = stop_action(service, id, ops),
         "pause" => {
-            changed = id.is_some_and(|one| pause_by_id(ctx, service, one));
-            if let Some(one) = id.filter(|_| changed) {
-                ops.push(Op::log(format!("timed: paused {one}")));
+            let (did_change, log) = pause_action(ctx, service, id);
+            if let Some(op) = log {
+                ops.push(op);
             }
+            changed = did_change;
         }
         "resume" => {
-            changed = id.is_some_and(|one| resume_by_id(ctx, service, one));
-            if let Some(one) = id.filter(|_| changed) {
-                ops.push(Op::log(format!("timed: resumed {one}")));
+            let (did_change, log) = resume_action(ctx, service, id);
+            if let Some(op) = log {
+                ops.push(op);
             }
+            changed = did_change;
         }
-        "stop-all" => {
-            changed = stop_all(service);
-            if changed {
-                ops.push(Op::log("timed: stopped all"));
-            }
-        }
+        "stop-all" => changed = stop_all_action(service, ops),
         _ => {}
     }
 
@@ -452,33 +491,21 @@ fn ipc(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) -> bool {
             let id = format!("{}-{}", ctx.now_ms, service.ipc_seq);
             start_timer(ctx, service, seconds, &id, message, ops)
         }
-        "stop-all" => {
-            let changed = stop_all(service);
-            if changed {
-                ops.push(Op::log("timed: stopped all"));
-            }
-            changed
-        }
-        "stop" => {
-            let changed = stop_by_id(service, &payload);
-            if changed {
-                ops.push(Op::log(format!("timed: stopped {payload}")));
-            }
-            changed
-        }
+        "stop-all" => stop_all_action(service, ops),
+        "stop" => stop_action(service, Some(&payload), ops),
         "pause" => {
-            let changed = pause_by_id(ctx, service, &payload);
-            if changed {
-                ops.push(Op::log(format!("timed: paused {payload}")));
+            let (did_change, log) = pause_action(ctx, service, Some(&payload));
+            if let Some(op) = log {
+                ops.push(op);
             }
-            changed
+            did_change
         }
         "resume" => {
-            let changed = resume_by_id(ctx, service, &payload);
-            if changed {
-                ops.push(Op::log(format!("timed: resumed {payload}")));
+            let (did_change, log) = resume_action(ctx, service, Some(&payload));
+            if let Some(op) = log {
+                ops.push(op);
             }
-            changed
+            did_change
         }
         "list" => {
             ops.push(Op::log(format!(

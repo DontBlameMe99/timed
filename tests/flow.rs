@@ -4,6 +4,7 @@
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Lines};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStdout, Command, Stdio};
 
@@ -218,12 +219,30 @@ fn fixture() -> Value {
     })
 }
 
-fn scratch(name: &str) -> PathBuf {
+struct Scratch {
+    path: PathBuf,
+}
+
+impl Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
     let path =
         env::temp_dir().join(format!("timed-flow-{}-{name}", process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).expect("scratch");
-    path
+    Scratch { path }
 }
 
 #[test]
@@ -314,7 +333,6 @@ fn service_publishes_persists_and_notifies() {
     assert_eq!(timers(&ops), Some(json!([])));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 #[test]
 fn service_load_applies_the_command_snapshot_without_queries() {
@@ -341,7 +359,6 @@ fn service_load_applies_the_command_snapshot_without_queries() {
     assert_eq!(published[0]["message"], json!("tea"));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -406,7 +423,6 @@ fn expiry_and_command_commit_once() {
     assert_eq!(published[0]["id"], json!(NOW.to_string()));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 #[test]
 fn ipc_controls_the_timer_list() {
@@ -460,7 +476,6 @@ fn ipc_controls_the_timer_list() {
     assert_eq!(timers(&ops), Some(json!([])));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -501,7 +516,6 @@ fn ipc_expires_finished_timers_first() {
     assert_eq!(timers(&ops), Some(json!([])));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -538,7 +552,6 @@ fn widget_renders_the_published_list() {
     assert!(Path::new(&image).exists(), "{image}");
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -580,7 +593,6 @@ fn ring_files_do_not_collide_between_bar_processes() {
 
     drop(first);
     drop(second);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -636,7 +648,6 @@ fn widget_shows_minutes_in_bar_tooltip_and_panel() {
     assert!(tree["tree"].to_string().contains("\"text\":\"1h 5m\""));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -674,7 +685,6 @@ fn panel_renders_the_published_list() {
     assert!(text.contains("Ends at"), "{text}");
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -707,7 +717,6 @@ fn panel_reports_an_invalid_duration() {
     assert!(text.contains("Invalid duration"), "{text}");
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -745,7 +754,6 @@ fn launcher_queries_and_starts_timers() {
     assert_eq!(helper.queries, 0);
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -781,7 +789,6 @@ fn global_launcher_starts_a_timer_without_the_prefix() {
     assert_eq!(command["value"]["message"], json!("test"));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -816,7 +823,6 @@ fn clean_exit_removes_the_ring() {
     assert!(!Path::new(&image).exists());
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -873,7 +879,6 @@ fn decimal_durations_work_from_every_entry() {
     assert_eq!(timers[0]["message"], json!("test"));
 
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -898,5 +903,4 @@ fn state_channel_keys_are_stable() {
         json!("timed.state")
     );
     drop(helper);
-    let _ = fs::remove_dir_all(root);
 }

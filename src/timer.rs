@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::duration::DAY;
+use crate::i18n::tr;
 use crate::math::{quotient, remainder};
 use crate::sync::lock;
 
@@ -124,6 +125,19 @@ pub struct List {
     pub timers: Vec<Timer>,
 }
 
+/// Uses the timer's message, or the translated duration label.
+#[must_use]
+pub(crate) fn message_or_label(
+    ctx: &Context,
+    timer: &Timer,
+    key: &str,
+) -> String {
+    timer
+        .message
+        .clone()
+        .unwrap_or_else(|| tr(ctx, key, &[("duration", timer.label.clone())]))
+}
+
 #[must_use]
 pub fn list(ctx: &Context) -> Vec<Timer> {
     ctx.state_value::<Vec<Timer>>("timers").unwrap_or_default()
@@ -207,6 +221,8 @@ pub fn sort(timers: &mut [Timer]) {
     });
 }
 
+/// The service seeds this from its saved command. Entries only issue new
+/// commands through `send`.
 static SEQUENCE: Mutex<Option<i64>> = Mutex::new(None);
 
 pub(crate) fn seed_sequence(value: i64) {
@@ -256,6 +272,7 @@ pub fn toggle(ctx: &Context, timer: Option<&Timer>) -> Option<Op> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_context;
 
     fn running() -> Timer {
         Timer {
@@ -288,6 +305,17 @@ mod tests {
         let timer = running();
         assert_eq!(timer.remaining_seconds(600_001), 1);
         assert_eq!(timer.remaining_seconds(0), 601);
+    }
+
+    #[test]
+    fn message_or_label_prefers_an_explicit_message() {
+        let ctx =
+            test_context::context("render", json!({}), json!({}), json!({}));
+        let mut timer = running();
+        assert!(message_or_label(&ctx, &timer, "panel.timer").contains("10m"));
+
+        timer.message = Some("wake up".to_owned());
+        assert_eq!(message_or_label(&ctx, &timer, "panel.timer"), "wake up");
     }
 
     #[test]

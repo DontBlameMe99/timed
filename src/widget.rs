@@ -8,7 +8,7 @@ use std::fs;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use noctalia_rs::{Context, Op, Props, Result, ui};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ struct Memo {
 }
 
 impl Widget {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             path: None,
             published: urgency::Published::new(),
@@ -80,23 +80,13 @@ impl Widget {
             text: None,
             color: None,
             interval: None,
-            memo: Memo {
-                valid: false,
-                state: None,
-                config: None,
-                colors: None,
-                bar: None,
-                revision: None,
-                setting: None,
-                timers: Vec::new(),
-                tokens: Vec::new(),
-                scratch: Vec::new(),
-            },
+            memo: Memo::default(),
         }
     }
 }
 
-static WIDGET: Mutex<Widget> = Mutex::new(Widget::new());
+static WIDGET: LazyLock<Mutex<Widget>> =
+    LazyLock::new(|| Mutex::new(Widget::new()));
 
 /// Returns true when the next render would emit the same picture. The cache
 /// keys on the inputs the widget draws, so a state or theme change, or a move
@@ -201,17 +191,21 @@ fn render(ctx: &Context, widget: &mut Widget) -> Vec<Op> {
         return ops;
     }
     let timers = mem::take(&mut widget.memo.timers);
-    let ops = render_timers(ctx, widget, &timers);
+    let ops = render_timers(ctx, widget, &timers, &config);
     widget.memo.timers = timers;
     ops
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the context, render state, timers, and config"
+)]
 fn render_timers(
     ctx: &Context,
     widget: &mut Widget,
     timers: &[Timer],
+    config: &Config,
 ) -> Vec<Op> {
-    let config = Config::read(ctx);
     let colors = &config.colors;
     let mut ops = Vec::new();
 
@@ -233,7 +227,7 @@ fn render_timers(
     let badge = badge_role(nearest, now, colors);
 
     let fallback = Fallback {
-        config: &config,
+        config,
         nearest,
         count,
         badge,
@@ -257,7 +251,7 @@ fn render_timers(
                 vertical,
                 now,
             };
-            set_label(widget, label(&config, &spec), &mut ops);
+            set_label(widget, label(config, &spec), &mut ops);
         } else {
             widget.fallback = true;
             widget.memo.valid = false;
@@ -270,7 +264,7 @@ fn render_timers(
     }
     set_interval(
         widget,
-        next_interval(timers, &config, now, widget.fallback),
+        next_interval(timers, config, now, widget.fallback),
         &mut ops,
     );
     ops
@@ -424,7 +418,7 @@ fn next_urgency_change_ms(
     let total = timer.seconds.saturating_mul(1_000);
     let remaining = timer.remaining_ms(now);
     let mut next = None;
-    for share in [50, 20] {
+    for share in [State::WARNING_PERCENT, State::URGENT_PERCENT] {
         let threshold =
             quotient(total.saturating_mul(share).saturating_add(99), 100);
         if remaining > threshold {

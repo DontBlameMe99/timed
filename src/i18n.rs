@@ -18,21 +18,18 @@ fn lookup<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
     Some(value)
 }
 
-#[must_use]
-pub fn tr(ctx: &Context, key: &str, params: &[(&str, String)]) -> String {
-    if params.is_empty() {
-        return ctx.tr(key, params);
-    }
-    let template = lookup(ctx.translations(), key)
+fn lookup_template<'a>(ctx: &'a Context, key: &'a str) -> &'a str {
+    lookup(ctx.translations(), key)
         .and_then(Value::as_str)
-        .unwrap_or(key);
+        .unwrap_or(key)
+}
 
-    if template.find('{').is_none()
+fn needs_context(template: &str, params: &[(&str, String)]) -> bool {
+    template.find('{').is_none()
         || params.iter().any(|(_, value)| value.contains('{'))
-    {
-        return ctx.tr(key, params);
-    }
+}
 
+fn render(template: &str, params: &[(&str, String)]) -> String {
     let extra = params.iter().map(|(_, value)| value.len()).sum::<usize>();
     let capacity = template.len().saturating_add(extra);
     let mut out = String::with_capacity(capacity);
@@ -56,6 +53,18 @@ pub fn tr(ctx: &Context, key: &str, params: &[(&str, String)]) -> String {
         out.push_str(rest);
     }
     out
+}
+
+#[must_use]
+pub fn tr(ctx: &Context, key: &str, params: &[(&str, String)]) -> String {
+    if params.is_empty() {
+        return ctx.tr(key, params);
+    }
+    let template = lookup_template(ctx, key);
+    if needs_context(template, params) {
+        return ctx.tr(key, params);
+    }
+    render(template, params)
 }
 
 #[cfg(test)]
@@ -99,5 +108,51 @@ mod tests {
             tr(&ctx, "launcher.message", params),
             ctx.tr("launcher.message", params)
         );
+    }
+
+    #[test]
+    fn tr_falls_back_to_the_key_when_it_is_missing() {
+        let ctx = test_context::context(
+            "render",
+            serde_json::json!({}),
+            serde_json::json!({}),
+            serde_json::json!({}),
+        );
+        let params: &[(&str, String)] = &[("duration", "5m".to_owned())];
+        assert_eq!(
+            tr(&ctx, "missing.key", params),
+            ctx.tr("missing.key", params)
+        );
+    }
+
+    #[test]
+    fn tr_keeps_an_unmatched_brace() {
+        let ctx = test_context::context(
+            "render",
+            serde_json::json!({}),
+            serde_json::json!({}),
+            serde_json::json!({}),
+        );
+        let params: &[(&str, String)] = &[("duration", "5m".to_owned())];
+        let rendered = tr(&ctx, "missing {duration", params);
+        assert_eq!(rendered, "missing {duration");
+        assert_eq!(rendered, ctx.tr("missing {duration", params));
+    }
+
+    #[test]
+    fn tr_substitutes_multiple_placeholders() {
+        let ctx = test_context::context(
+            "render",
+            serde_json::json!({}),
+            serde_json::json!({}),
+            serde_json::json!({}),
+        );
+        let params: &[(&str, String)] = &[
+            ("duration", "5m".to_owned()),
+            ("message", "wake up".to_owned()),
+        ];
+        let rendered = tr(&ctx, "launcher.message", params);
+        assert_eq!(rendered, "5m - wake up");
+        assert_eq!(rendered, ctx.tr("launcher.message", params));
     }
 }

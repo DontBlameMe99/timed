@@ -17,6 +17,10 @@ pub enum State {
 }
 
 impl State {
+    /// Remaining percentage at or below which the warning color starts.
+    pub const WARNING_PERCENT: i64 = 50;
+    /// Remaining percentage at or below which the urgent color starts.
+    pub const URGENT_PERCENT: i64 = 20;
     #[must_use]
     pub fn of(timer: &Timer, now: i64) -> Self {
         Self::of_remaining(timer, timer.remaining_ms(now))
@@ -27,10 +31,10 @@ impl State {
         if timer.paused {
             return Self::Paused;
         }
-        if timer.within_ms(remaining, 20) {
+        if timer.within_ms(remaining, Self::URGENT_PERCENT) {
             return Self::Urgent;
         }
-        if timer.within_ms(remaining, 50) {
+        if timer.within_ms(remaining, Self::WARNING_PERCENT) {
             return Self::Warning;
         }
         Self::Safe
@@ -86,24 +90,35 @@ pub struct Colors {
 }
 
 impl Colors {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the four color roles and their enabled flag"
+    )]
+    fn from_roles(
+        safe: Option<&str>,
+        warning: Option<&str>,
+        urgent: Option<&str>,
+        idle: Option<&str>,
+        use_urgency: bool,
+    ) -> Self {
+        Self {
+            safe: pick_role(safe, "tertiary"),
+            warning: pick_role(warning, "secondary"),
+            urgent: pick_role(urgent, "error"),
+            idle: pick_role(idle, "primary"),
+            use_urgency,
+        }
+    }
+
     #[must_use]
     pub fn widget(ctx: &Context) -> Self {
-        Self {
-            safe: pick_role(
-                ctx.config_str("safe_color").as_deref(),
-                "tertiary",
-            ),
-            warning: pick_role(
-                ctx.config_str("warning_color").as_deref(),
-                "secondary",
-            ),
-            urgent: pick_role(
-                ctx.config_str("urgent_color").as_deref(),
-                "error",
-            ),
-            idle: pick_role(ctx.config_str("idle_color").as_deref(), "primary"),
-            use_urgency: ctx.config_bool("use_urgency_colors", true),
-        }
+        Self::from_roles(
+            ctx.config_str("safe_color").as_deref(),
+            ctx.config_str("warning_color").as_deref(),
+            ctx.config_str("urgent_color").as_deref(),
+            ctx.config_str("idle_color").as_deref(),
+            ctx.config_bool("use_urgency_colors", true),
+        )
     }
 
     #[must_use]
@@ -111,37 +126,18 @@ impl Colors {
         let Some(saved) = value else {
             return Self::defaults();
         };
-        Self {
-            safe: pick_role(
-                saved.get("safe").and_then(Value::as_str),
-                "tertiary",
-            ),
-            warning: pick_role(
-                saved.get("warning").and_then(Value::as_str),
-                "secondary",
-            ),
-            urgent: pick_role(
-                saved.get("urgent").and_then(Value::as_str),
-                "error",
-            ),
-            idle: pick_role(
-                saved.get("idle").and_then(Value::as_str),
-                "primary",
-            ),
-            use_urgency: saved.get("useUrgency").and_then(Value::as_bool)
-                != Some(false),
-        }
+        Self::from_roles(
+            saved.get("safe").and_then(Value::as_str),
+            saved.get("warning").and_then(Value::as_str),
+            saved.get("urgent").and_then(Value::as_str),
+            saved.get("idle").and_then(Value::as_str),
+            saved.get("useUrgency").and_then(Value::as_bool) != Some(false),
+        )
     }
 
     #[must_use]
     pub fn defaults() -> Self {
-        Self {
-            safe: "tertiary".to_owned(),
-            warning: "secondary".to_owned(),
-            urgent: "error".to_owned(),
-            idle: "primary".to_owned(),
-            use_urgency: true,
-        }
+        Self::from_roles(None, None, None, None, true)
     }
 
     #[must_use]
@@ -163,6 +159,7 @@ fn pick_role(value: Option<&str>, fallback: &str) -> String {
     }
 }
 
+/// Widget-side cache of the colors last published for the panel.
 #[derive(Clone, Debug, Default)]
 pub struct Published {
     colors: Option<Colors>,
@@ -184,6 +181,7 @@ impl Published {
     }
 }
 
+/// Panel-side copy of the colors published by the widget.
 static MIRROR: Mutex<Option<Arc<Colors>>> = Mutex::new(None);
 
 /// Panel-side cache: the widget publishes its colors, so read them once and

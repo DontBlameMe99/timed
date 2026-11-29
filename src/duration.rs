@@ -178,13 +178,7 @@ pub fn split(text: &str) -> Option<(i64, Option<String>)> {
         return parse(input).map(|seconds| (seconds, None));
     }
     let rest = input[end..].trim();
-    let continues = rest.as_bytes().first().is_some_and(|byte| {
-        byte.is_ascii_digit()
-            || matches!(
-                byte.to_ascii_lowercase(),
-                b'y' | b'd' | b'h' | b'm' | b's' | b'.' | b','
-            )
-    });
+    let continues = continues_duration(rest);
     if continues && let Some(seconds) = parse(input) {
         return Some((seconds, None));
     }
@@ -193,13 +187,36 @@ pub fn split(text: &str) -> Option<(i64, Option<String>)> {
     Some((seconds, message))
 }
 
+fn continues_duration(text: &str) -> bool {
+    text.as_bytes().first().copied().is_some_and(|byte| {
+        byte.is_ascii_digit()
+            || is_separator(byte)
+            || matches!(
+                byte.to_ascii_lowercase(),
+                b'y' | b'd' | b'h' | b'm' | b's'
+            )
+    })
+}
+
+/// Clamped total and the remainders left after each larger unit is removed.
+fn parts(seconds: i64) -> [i64; 5] {
+    let total = seconds.max(0);
+    [
+        total,
+        remainder(total, YEAR),
+        remainder(total, DAY),
+        remainder(total, HOUR),
+        remainder(total, MINUTE),
+    ]
+}
+
 #[must_use]
 pub fn clock(seconds: i64) -> String {
-    let total = seconds.max(0);
+    let [total, _, after_day, after_hour, after_minute] = parts(seconds);
     let days = quotient(total, DAY);
-    let hours = quotient(remainder(total, DAY), HOUR);
-    let minutes = quotient(remainder(total, HOUR), MINUTE);
-    let secs = remainder(total, MINUTE);
+    let hours = quotient(after_day, HOUR);
+    let minutes = quotient(after_hour, MINUTE);
+    let secs = after_minute;
     let mut out = String::with_capacity(16);
     if days > 0 {
         let _ = write!(out, "{days}d {hours}:{minutes:02}:{secs:02}");
@@ -213,12 +230,13 @@ pub fn clock(seconds: i64) -> String {
 
 #[must_use]
 pub fn human(seconds: i64) -> String {
-    let total = seconds.max(0);
+    let [total, after_year, after_day, after_hour, after_minute] =
+        parts(seconds);
     let years = quotient(total, YEAR);
-    let days = quotient(remainder(total, YEAR), DAY);
-    let hours = quotient(remainder(total, DAY), HOUR);
-    let minutes = quotient(remainder(total, HOUR), MINUTE);
-    let secs = remainder(total, MINUTE);
+    let days = quotient(after_year, DAY);
+    let hours = quotient(after_day, HOUR);
+    let minutes = quotient(after_hour, MINUTE);
+    let secs = after_minute;
 
     let mut out = String::with_capacity(24);
     for (value, unit) in [
@@ -261,7 +279,7 @@ impl Coarse {
         if total >= HOUR {
             return Self::hours(total);
         }
-        let minutes = rounded(total, MINUTE).max(1);
+        let minutes = round_seconds_to_units(total, MINUTE).max(1);
         if minutes >= 60 {
             return Self::Hours(1);
         }
@@ -269,15 +287,15 @@ impl Coarse {
     }
 
     fn days(total: i64) -> Self {
-        let days = rounded(total, DAY);
+        let days = round_seconds_to_units(total, DAY);
         if days >= 365 {
-            return Self::Years(rounded(days, 365));
+            return Self::Years(round_seconds_to_units(days, 365));
         }
         Self::Days(days)
     }
 
     fn hours(total: i64) -> Self {
-        let hours = rounded(total, HOUR);
+        let hours = round_seconds_to_units(total, HOUR);
         if hours >= 24 {
             return Self::Days(1);
         }
@@ -292,7 +310,7 @@ impl Coarse {
         if total > HOUR.saturating_sub(1).saturating_mul(1_000) {
             return Self::hours_ms(total);
         }
-        let minutes = rounded_ms(total, MINUTE).max(1);
+        let minutes = round_milliseconds_to_units(total, MINUTE).max(1);
         if minutes >= 60 {
             return Self::Hours(1);
         }
@@ -301,16 +319,16 @@ impl Coarse {
 
     /// Days, or years once the rounded count reaches one.
     fn days_ms(total: i64) -> Self {
-        let days = rounded_ms(total, DAY);
+        let days = round_milliseconds_to_units(total, DAY);
         if days >= 365 {
-            return Self::Years(rounded(days, 365));
+            return Self::Years(round_seconds_to_units(days, 365));
         }
         Self::Days(days)
     }
 
     /// Hours, or a single day once the rounded count reaches one.
     fn hours_ms(total: i64) -> Self {
-        let hours = rounded_ms(total, HOUR);
+        let hours = round_milliseconds_to_units(total, HOUR);
         if hours >= 24 {
             return Self::Days(1);
         }
@@ -329,11 +347,17 @@ pub fn approx(seconds: i64) -> String {
     }
 }
 
-fn rounded(value: i64, divisor: i64) -> i64 {
-    quotient(value.saturating_add(quotient(divisor, 2)), divisor)
+/// Rounds a second value to the nearest whole `unit_seconds`.
+fn round_seconds_to_units(value_seconds: i64, unit_seconds: i64) -> i64 {
+    quotient(
+        value_seconds.saturating_add(quotient(unit_seconds, 2)),
+        unit_seconds,
+    )
 }
 
-fn rounded_ms(milliseconds: i64, unit_seconds: i64) -> i64 {
+/// Rounds any subsecond remainder up to a whole second, then rounds to the
+/// nearest whole `unit_seconds`.
+fn round_milliseconds_to_units(milliseconds: i64, unit_seconds: i64) -> i64 {
     let unit = unit_seconds.saturating_mul(1_000);
     quotient(
         milliseconds
@@ -380,18 +404,18 @@ impl Detailed {
     fn of(seconds: i64) -> Self {
         let total = seconds.max(0);
         Self::from_units(
-            rounded(total, MINUTE),
-            rounded(total, HOUR),
-            rounded(total, DAY),
+            round_seconds_to_units(total, MINUTE),
+            round_seconds_to_units(total, HOUR),
+            round_seconds_to_units(total, DAY),
         )
     }
 
     fn of_ms(milliseconds: i64) -> Self {
         let total = milliseconds.max(0);
         Self::from_units(
-            rounded_ms(total, MINUTE),
-            rounded_ms(total, HOUR),
-            rounded_ms(total, DAY),
+            round_milliseconds_to_units(total, MINUTE),
+            round_milliseconds_to_units(total, HOUR),
+            round_milliseconds_to_units(total, DAY),
         )
     }
 
@@ -421,14 +445,14 @@ impl Detailed {
         if hours >= 24 {
             return Self::Days(quotient(hours, 24), remainder(hours, 24));
         }
-        let rounded_minutes = minutes.max(1);
-        if rounded_minutes >= 60 {
+        let visible_minutes = minutes.max(1);
+        if visible_minutes >= 60 {
             return Self::Hours(
-                quotient(rounded_minutes, MINUTE),
-                remainder(rounded_minutes, MINUTE),
+                quotient(visible_minutes, MINUTE),
+                remainder(visible_minutes, MINUTE),
             );
         }
-        Self::Minutes(rounded_minutes)
+        Self::Minutes(visible_minutes)
     }
 }
 
@@ -442,40 +466,26 @@ fn detailed_text(time: Detailed) -> String {
     match time {
         Detailed::Minutes(value) => format!("{value}m"),
         Detailed::Hours(hours, minutes) => {
-            if minutes > 0 {
-                format!("{hours}h {minutes}m")
-            } else {
-                format!("{hours}h")
-            }
+            two_units((hours, "h"), (minutes, "m"))
         }
-        Detailed::Days(days, hours) => {
-            if hours > 0 {
-                format!("{days}d {hours}h")
-            } else {
-                format!("{days}d")
-            }
-        }
-        Detailed::Weeks(weeks, days) => {
-            if days > 0 {
-                format!("{weeks}w {days}d")
-            } else {
-                format!("{weeks}w")
-            }
-        }
+        Detailed::Days(days, hours) => two_units((days, "d"), (hours, "h")),
+        Detailed::Weeks(weeks, days) => two_units((weeks, "w"), (days, "d")),
         Detailed::Months(months, weeks) => {
-            if weeks > 0 {
-                format!("{months}mo {weeks}w")
-            } else {
-                format!("{months}mo")
-            }
+            two_units((months, "mo"), (weeks, "w"))
         }
         Detailed::Years(years, months) => {
-            if months > 0 {
-                format!("{years}y {months}mo")
-            } else {
-                format!("{years}y")
-            }
+            two_units((years, "y"), (months, "mo"))
         }
+    }
+}
+
+fn two_units(first: (i64, &str), second: (i64, &str)) -> String {
+    let (first_value, first_unit) = first;
+    let (second_value, second_unit) = second;
+    if second_value > 0 {
+        format!("{first_value}{first_unit} {second_value}{second_unit}")
+    } else {
+        format!("{first_value}{first_unit}")
     }
 }
 
@@ -483,32 +493,39 @@ fn detailed_text(time: Detailed) -> String {
 /// the timer expires.
 #[must_use]
 pub(crate) fn next_detailed_change_ms(remaining_ms: i64) -> Option<i64> {
-    let remaining = remaining_ms.max(0);
-    let current = detailed_token(Detailed::of_ms(remaining));
-    if remaining == 0 || detailed_token(Detailed::of_ms(0)) == current {
+    let clamped_remaining_ms = remaining_ms.max(0);
+    let current_token = detailed_token(Detailed::of_ms(clamped_remaining_ms));
+    if clamped_remaining_ms == 0
+        || detailed_token(Detailed::of_ms(0)) == current_token
+    {
         return None;
     }
 
-    let mut step = 1;
-    while step < remaining
-        && detailed_token(Detailed::of_ms(remaining.saturating_sub(step)))
-            == current
+    let mut probe_ms = 1;
+    while probe_ms < clamped_remaining_ms
+        && detailed_token(Detailed::of_ms(
+            clamped_remaining_ms.saturating_sub(probe_ms),
+        )) == current_token
     {
-        step = step.saturating_mul(2);
+        probe_ms = probe_ms.saturating_mul(2);
     }
-    let mut high = step.min(remaining);
-    let mut low = quotient(step, 2);
-    while low.saturating_add(1) < high {
-        let middle = low.saturating_add(quotient(high.saturating_sub(low), 2));
-        if detailed_token(Detailed::of_ms(remaining.saturating_sub(middle)))
-            == current
+    let mut first_changed_ms = probe_ms.min(clamped_remaining_ms);
+    let mut last_unchanged_ms = quotient(probe_ms, 2);
+    while last_unchanged_ms.saturating_add(1) < first_changed_ms {
+        let middle_ms = last_unchanged_ms.saturating_add(quotient(
+            first_changed_ms.saturating_sub(last_unchanged_ms),
+            2,
+        ));
+        if detailed_token(Detailed::of_ms(
+            clamped_remaining_ms.saturating_sub(middle_ms),
+        )) == current_token
         {
-            low = middle;
+            last_unchanged_ms = middle_ms;
         } else {
-            high = middle;
+            first_changed_ms = middle_ms;
         }
     }
-    Some(high)
+    Some(first_changed_ms)
 }
 
 /// Allocation-free identity of `approx_detailed` for milliseconds.
@@ -641,6 +658,7 @@ mod tests {
         assert_eq!(clock(65), "1:05");
         assert_eq!(clock(3_900), "1:05:00");
         assert_eq!(clock(90_061), "1d 1:01:01");
+        assert_eq!(clock(YEAR + 90_061), "366d 1:01:01");
         assert_eq!(clock(-5), "0:00");
     }
 

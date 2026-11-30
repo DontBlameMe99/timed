@@ -1,0 +1,322 @@
+//! The two ways a request reaches the timer list: a host callback carrying a
+//! command snapshot, and an IPC event carrying a name and a payload. Both end
+//! in the same start/stop/pause/resume actions.
+
+use noctalia_rs::{Context, Op};
+use serde_json::Value;
+
+use crate::duration;
+use crate::math::quotient;
+use crate::timer::{LAST_COMMAND_KEY, Timer};
+
+use super::Service;
+
+/// What an action did: whether it changed the list, and the line the service
+/// logs when it did.
+///
+/// Every action returns one of these instead of pushing into the op sink, so
+/// the caller appends the line itself, after the ops it already queued, and one
+/// [`Change::record`] call says whether the list changed.
+struct Change {
+    changed: bool,
+    log: Option<Op>,
+}
+
+impl Change {
+    /// Nothing happened, so nothing is logged.
+    const NONE: Self = Self {
+        changed: false,
+        log: None,
+    };
+
+    /// Appends the log line, if the action produced one, and reports whether
+    /// the list changed.
+    fn record(self, ops: &mut Vec<Op>) -> bool {
+        if let Some(log) = self.log {
+            ops.push(log);
+        }
+        self.changed
+    }
+}
+
+fn stop_by_id(service: &mut Service, id: &str) -> bool {
+    let before = service.timers.len();
+    service.timers.retain(|timer| timer.id != id);
+    service.timers.len() != before
+}
+
+fn pause_by_id(ctx: &Context, service: &mut Service, id: &str) -> bool {
+    let now = ctx.now_ms;
+    let Some(timer) = service
+        .timers
+        .iter_mut()
+        .find(|timer| timer.id == id && !timer.paused)
+    else {
+        return false;
+    };
+    let remaining = timer.ends_at.map_or(0, |end| end.saturating_sub(now));
+    if remaining <= 0 {
+        return false;
+    }
+    timer.paused = true;
+    timer.remaining_ms = Some(remaining);
+    timer.ends_at = None;
+    true
+}
+
+fn resume_by_id(ctx: &Context, service: &mut Service, id: &str) -> bool {
+    let Some(timer) = service
+        .timers
+        .iter_mut()
+        .find(|timer| timer.id == id && timer.paused)
+    else {
+        return false;
+    };
+    let remaining = timer.remaining_ms.unwrap_or(0);
+    timer.paused = false;
+    timer.ends_at = Some(ctx.now_ms.saturating_add(remaining));
+    timer.remaining_ms = None;
+    true
+}
+
+fn stop_all(service: &mut Service) -> bool {
+    let had_timers = !service.timers.is_empty();
+    service.timers.clear();
+    had_timers
+}
+
+fn stop_action(service: &mut Service, id: Option<&str>) -> Change {
+    let Some(one) = id else {
+        return Change::NONE;
+    };
+    let changed = stop_by_id(service, one);
+    Change {
+        changed,
+        log: changed.then(|| Op::log(format!("timed: stopped {one}"))),
+    }
+}
+
+fn pause_action(
+    ctx: &Context,
+    service: &mut Service,
+    id: Option<&str>,
+) -> Change {
+    let Some(one) = id else {
+        return Change::NONE;
+    };
+    let changed = pause_by_id(ctx, service, one);
+    Change {
+        changed,
+        log: changed.then(|| Op::log(format!("timed: paused {one}"))),
+    }
+}
+
+fn resume_action(
+    ctx: &Context,
+    service: &mut Service,
+    id: Option<&str>,
+) -> Change {
+    let Some(one) = id else {
+        return Change::NONE;
+    };
+    let changed = resume_by_id(ctx, service, one);
+    Change {
+        changed,
+        log: changed.then(|| Op::log(format!("timed: resumed {one}"))),
+    }
+}
+
+fn stop_all_action(service: &mut Service) -> Change {
+    let changed = stop_all(service);
+    Change {
+        changed,
+        log: changed.then(|| Op::log("timed: stopped all")),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the context, the owner, and the new timer's seconds, id and message"
+)]
+fn start_timer(
+    ctx: &Context,
+    service: &mut Service,
+    seconds: i64,
+    id: &str,
+    message: Option<String>,
+) -> Change {
+    if seconds < 1 {
+        return Change::NONE;
+    }
+    let label = duration::human(seconds);
+    service.timers.push(Timer {
+        id: id.to_owned(),
+        seconds,
+        label: label.clone(),
+        message,
+        paused: false,
+        ends_at: Some(ctx.now_ms.saturating_add(seconds.saturating_mul(1_000))),
+        remaining_ms: None,
+    });
+    Change {
+        changed: true,
+        log: Some(Op::log(format!("timed: started {id} for {label}"))),
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "seconds are floored and bounded well below 2^53"
+)]
+fn command_seconds(command: &Value) -> Option<i64> {
+    let value = command.get("seconds")?;
+    let number = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().parse().ok()?,
+        Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
+            return None;
+        }
+    };
+    if !number.is_finite() {
+        return None;
+    }
+    Some(number.floor() as i64)
+}
+
+fn command_id(command: &Value) -> Option<String> {
+    let value = command.get("id").or_else(|| command.get("n"))?;
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
+            None
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the context, the owner, the command, and the op sink"
+)]
+pub(super) fn handle_command(
+    ctx: &Context,
+    service: &mut Service,
+    command: &Value,
+    ops: &mut Vec<Op>,
+) -> bool {
+    let Some(sequence) = command.get("n").and_then(Value::as_i64) else {
+        return false;
+    };
+    if sequence <= service.last_command {
+        return false;
+    }
+    service.last_command = sequence;
+    ops.push(Op::state(LAST_COMMAND_KEY, Value::from(sequence)));
+    apply_command(ctx, service, command, ops)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the context, the owner, the command, and the op sink"
+)]
+fn apply_command(
+    ctx: &Context,
+    service: &mut Service,
+    command: &Value,
+    ops: &mut Vec<Op>,
+) -> bool {
+    let Some(action) = command.get("action").and_then(Value::as_str) else {
+        return false;
+    };
+    let target = command_id(command);
+    let id = target.as_deref();
+
+    let change = match action {
+        "start" => {
+            let (Some(seconds), Some(new)) = (command_seconds(command), id)
+            else {
+                return false;
+            };
+            let message = command
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            start_timer(ctx, service, seconds, new, message)
+        }
+        "stop" => stop_action(service, id),
+        "pause" => pause_action(ctx, service, id),
+        "resume" => resume_action(ctx, service, id),
+        "stop-all" => stop_all_action(service),
+        _ => Change::NONE,
+    };
+
+    change.record(ops)
+}
+
+/// The state the `list` reply prints. A named helper rather than an `if` at the
+/// use site: inside the reply's loop it would be a fourth level of nesting.
+const fn state_name(timer: &Timer) -> &'static str {
+    if timer.paused { "paused" } else { "running" }
+}
+
+pub(super) fn ipc(
+    ctx: &Context,
+    service: &mut Service,
+    ops: &mut Vec<Op>,
+) -> bool {
+    let event = ctx.payload_str("event").unwrap_or_default();
+    let payload = ctx.payload_str("payload").unwrap_or_default();
+
+    let change = match event.as_str() {
+        "start" => {
+            let Some((seconds, message)) = duration::split(&payload) else {
+                return false;
+            };
+            service.ipc_seq = service.ipc_seq.saturating_add(1);
+            let id = format!("{}-{}", ctx.now_ms, service.ipc_seq);
+            start_timer(ctx, service, seconds, &id, message)
+        }
+        "stop-all" => stop_all_action(service),
+        "stop" => stop_action(service, Some(&payload)),
+        "pause" => pause_action(ctx, service, Some(&payload)),
+        "resume" => resume_action(ctx, service, Some(&payload)),
+        "list" => {
+            ops.push(Op::log(format!(
+                "timed: {} timer(s)",
+                service.timers.len()
+            )));
+            let now = ctx.now_ms;
+            for timer in &service.timers {
+                let remaining = quotient(timer.remaining_ms(now), 1_000);
+                let state = state_name(timer);
+                ops.push(Op::log(format!(
+                    "timed: {} {} {} left",
+                    timer.id,
+                    state,
+                    duration::clock(remaining)
+                )));
+            }
+            Change::NONE
+        }
+        _ => Change::NONE,
+    };
+
+    change.record(ops)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn command_seconds_floors_and_rejects_bad_values() {
+        let seconds =
+            |value: Value| command_seconds(&json!({ "seconds": value }));
+        assert_eq!(seconds(json!(65.9)), Some(65));
+        assert_eq!(seconds(json!("65")), Some(65));
+        assert_eq!(seconds(json!("nope")), None);
+        assert_eq!(seconds(json!(null)), None);
+    }
+}

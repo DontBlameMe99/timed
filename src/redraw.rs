@@ -1,0 +1,128 @@
+//! The pair of buffers a render cache compares to decide whether a pass would
+//! draw the same picture again.
+//!
+//! Every view is rebuilt from scratch on each event, but events arrive far more
+//! often than the picture changes: one per tick, one per keystroke. The cheap
+//! answer is to remember, for everything drawn, the few numbers that decided
+//! it, then compare the numbers this pass would draw with the ones behind the
+//! picture on screen. Two buffers keep that comparison allocation-free: a pass
+//! fills the spare buffer while the other keeps the numbers the visible picture
+//! was built from, and a miss swaps the two instead of copying.
+//!
+//! A cache keeps its own other fields, and its own rule for when a change of
+//! state or settings forces a redraw. Two pieces live here: the two-buffer
+//! compare and swap, which is generic over the tokens because the panel and the
+//! widget count in `u64` while the launcher's rows also carry a "runs past a
+//! day" flag, and the check that follows the published timer list, which the
+//! widget and the panel run before they look at their tokens. The launcher's
+//! row cache keeps its own variant of that check, because it holds the list
+//! even while a revision answers for it; see `launcher::rows`.
+
+use std::mem;
+
+use noctalia_rs::Context;
+use serde_json::Value;
+
+use crate::timer::{self, Timer};
+
+/// The tokens that decided the drawn picture, plus the buffer the current pass
+/// fills.
+pub struct Redraw<T> {
+    /// The tokens behind the picture that is on screen.
+    shown: Vec<T>,
+    /// The buffer this pass fills.
+    filling: Vec<T>,
+}
+
+impl<T> Redraw<T> {
+    /// A cache that has drawn nothing yet, so its first pass always misses.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            shown: Vec::new(),
+            filling: Vec::new(),
+        }
+    }
+
+    /// A cache for a picture these tokens already describe, which is how a
+    /// cache starts when its first pass builds rather than reuses.
+    #[must_use]
+    pub const fn showing(shown: Vec<T>) -> Self {
+        Self {
+            shown,
+            filling: Vec::new(),
+        }
+    }
+
+    /// The buffer this pass fills, cleared and ready for its tokens.
+    pub fn begin(&mut self) -> &mut Vec<T> {
+        self.filling.clear();
+        &mut self.filling
+    }
+}
+
+impl<T: PartialEq> Redraw<T> {
+    /// Whether this pass would draw exactly what is already on screen.
+    ///
+    /// A miss makes this pass's tokens the picture, so the next pass compares
+    /// against what this one drew.
+    pub fn unchanged(&mut self) -> bool {
+        if self.filling == self.shown {
+            return true;
+        }
+        mem::swap(&mut self.shown, &mut self.filling);
+        false
+    }
+}
+
+impl<T> Default for Redraw<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The three values a cache keeps to remember the published timer list.
+///
+/// The host either bumps a revision whenever the list changes, or sends no
+/// revision at all and leaves the reader to compare the list itself. The
+/// revision, the compared list, and the timers parsed out of it only make sense
+/// together, so a cache holds all three and one method moves them.
+pub struct PublishedCache<'a> {
+    /// The revision the last pass saw, when the host sends one.
+    pub revision: &'a mut Option<i64>,
+    /// The compared list, kept only while no revision answers for it.
+    pub state: &'a mut Option<Value>,
+    /// The timers parsed from the last list that changed.
+    pub timers: &'a mut Vec<Timer>,
+}
+
+impl PublishedCache<'_> {
+    /// Follows the published timer list, and says whether it changed since the
+    /// last pass.
+    ///
+    /// The change is the revision, when both passes have one, and the list
+    /// itself otherwise. A revision that disappears counts as a change even
+    /// when the list reads the same, because a cache stops keeping the list
+    /// while a revision answers for it, so it has nothing left to compare
+    /// against.
+    ///
+    /// A change moves the revision, the kept list, and the parsed timers
+    /// together.
+    pub fn follow(self, ctx: &Context) -> bool {
+        let state = ctx.state.get("timers");
+        let revision = timer::state_revision(ctx);
+        let changed = match (*self.revision, revision) {
+            (Some(previous), Some(current)) => previous != current,
+            _ => {
+                self.state.as_ref() != state
+                    || (self.revision.is_some() && revision.is_none())
+            }
+        };
+        if changed {
+            *self.revision = revision;
+            *self.state = revision.is_none().then(|| state.cloned()).flatten();
+            *self.timers = timer::list(ctx);
+        }
+        changed
+    }
+}

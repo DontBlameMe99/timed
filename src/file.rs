@@ -1,4 +1,6 @@
-//! Small files the plugin owns: the saved timer list and the ring image.
+//! The plugin's one file write, atomic: the whole file goes to a temporary
+//! name first, which is then renamed into place, so a reader only ever sees the
+//! old file or the new one.
 
 use std::fs;
 use std::io;

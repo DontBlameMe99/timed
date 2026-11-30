@@ -4,6 +4,7 @@ use noctalia_rs::{Context, Op};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
+use crate::math::quotient;
 use crate::sync::lock;
 use crate::timer::{COLORS_KEY, Timer};
 
@@ -80,6 +81,33 @@ impl State {
     }
 }
 
+/// Milliseconds until `remaining` reaches the warning or the urgent threshold,
+/// whichever the timer reaches first.
+///
+/// [`State::of_remaining`] reads the same two percentages to pick the color, so
+/// this says when that choice can change and the views can sleep until then
+/// instead of polling. `None` once the timer is at or below both thresholds,
+/// because the color cannot change again.
+#[must_use]
+pub(crate) fn next_threshold_change_ms(
+    timer: &Timer,
+    remaining: i64,
+) -> Option<i64> {
+    let total = timer.seconds.saturating_mul(1_000);
+    [State::WARNING_PERCENT, State::URGENT_PERCENT]
+        .into_iter()
+        .map(|share| threshold_ms(total, share))
+        .filter(|&threshold| remaining > threshold)
+        .map(|threshold| remaining.saturating_sub(threshold))
+        .min()
+}
+
+/// The remaining time at which `share` percent of the timer is left, rounded up
+/// so a threshold is only reached once that share has really dropped.
+fn threshold_ms(total: i64, share: i64) -> i64 {
+    quotient(total.saturating_mul(share).saturating_add(99), 100)
+}
+
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Colors {
     pub safe: String,
@@ -89,23 +117,26 @@ pub struct Colors {
     pub use_urgency: bool,
 }
 
+/// The four configured color roles, before the fallbacks are applied.
+///
+/// Named fields rather than four `Option<&str>` arguments: the roles have the
+/// same type, so positionally a call could pass `warning` as `urgent` and paint
+/// the wrong color without the compiler noticing.
+#[derive(Clone, Copy, Debug, Default)]
+struct Roles<'a> {
+    safe: Option<&'a str>,
+    warning: Option<&'a str>,
+    urgent: Option<&'a str>,
+    idle: Option<&'a str>,
+}
+
 impl Colors {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the four color roles and their enabled flag"
-    )]
-    fn from_roles(
-        safe: Option<&str>,
-        warning: Option<&str>,
-        urgent: Option<&str>,
-        idle: Option<&str>,
-        use_urgency: bool,
-    ) -> Self {
+    fn from_roles(roles: Roles<'_>, use_urgency: bool) -> Self {
         Self {
-            safe: pick_role(safe, "tertiary"),
-            warning: pick_role(warning, "secondary"),
-            urgent: pick_role(urgent, "error"),
-            idle: pick_role(idle, "primary"),
+            safe: pick_role(roles.safe, "tertiary"),
+            warning: pick_role(roles.warning, "secondary"),
+            urgent: pick_role(roles.urgent, "error"),
+            idle: pick_role(roles.idle, "primary"),
             use_urgency,
         }
     }
@@ -113,10 +144,12 @@ impl Colors {
     #[must_use]
     pub fn widget(ctx: &Context) -> Self {
         Self::from_roles(
-            ctx.config_str("safe_color").as_deref(),
-            ctx.config_str("warning_color").as_deref(),
-            ctx.config_str("urgent_color").as_deref(),
-            ctx.config_str("idle_color").as_deref(),
+            Roles {
+                safe: ctx.config_str("safe_color").as_deref(),
+                warning: ctx.config_str("warning_color").as_deref(),
+                urgent: ctx.config_str("urgent_color").as_deref(),
+                idle: ctx.config_str("idle_color").as_deref(),
+            },
             ctx.config_bool("use_urgency_colors", true),
         )
     }
@@ -127,17 +160,19 @@ impl Colors {
             return Self::defaults();
         };
         Self::from_roles(
-            saved.get("safe").and_then(Value::as_str),
-            saved.get("warning").and_then(Value::as_str),
-            saved.get("urgent").and_then(Value::as_str),
-            saved.get("idle").and_then(Value::as_str),
+            Roles {
+                safe: saved.get("safe").and_then(Value::as_str),
+                warning: saved.get("warning").and_then(Value::as_str),
+                urgent: saved.get("urgent").and_then(Value::as_str),
+                idle: saved.get("idle").and_then(Value::as_str),
+            },
             saved.get("useUrgency").and_then(Value::as_bool) != Some(false),
         )
     }
 
     #[must_use]
     pub fn defaults() -> Self {
-        Self::from_roles(None, None, None, None, true)
+        Self::from_roles(Roles::default(), true)
     }
 
     #[must_use]
@@ -161,7 +196,7 @@ fn pick_role(value: Option<&str>, fallback: &str) -> String {
 
 /// Widget-side cache of the colors last published for the panel.
 #[derive(Clone, Debug, Default)]
-pub struct Published {
+pub(crate) struct Published {
     colors: Option<Colors>,
 }
 
@@ -187,7 +222,7 @@ static MIRROR: Mutex<Option<Arc<Colors>>> = Mutex::new(None);
 /// Panel-side cache: the widget publishes its colors, so read them once and
 /// follow changes instead of querying on every render.
 #[must_use]
-pub fn panel_colors(ctx: &Context) -> (Arc<Colors>, Vec<Op>) {
+pub(crate) fn panel_colors(ctx: &Context) -> (Arc<Colors>, Vec<Op>) {
     let mut mirror = lock(&MIRROR);
     let mut ops = Vec::new();
     if mirror.is_none() {
@@ -201,7 +236,7 @@ pub fn panel_colors(ctx: &Context) -> (Arc<Colors>, Vec<Op>) {
     (colors, ops)
 }
 
-pub fn store_colors(value: Option<&Value>) {
+pub(crate) fn store_colors(value: Option<&Value>) {
     *lock(&MIRROR) = Some(Arc::new(Colors::from_value(value)));
 }
 

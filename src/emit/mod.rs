@@ -16,7 +16,9 @@ use std::process::ExitCode;
 
 use crate::build_plugin;
 
-const RETIRED: [&str; 2] = ["surface_variant", "outline"];
+/// Color roles noctalia-rs retired. The plugin validator reads every `.luau`
+/// file, so a role that survives here fails the check instead of a render.
+const RETIRED_COLOR_ROLES: [&str; 2] = ["surface_variant", "outline"];
 
 /// Only the font and the two time formats are read from the host snapshot.
 const UNUSED_SETTINGS: [&str; 15] = [
@@ -37,94 +39,25 @@ const UNUSED_SETTINGS: [&str; 15] = [
     "system.monitor.network_poll_seconds",
 ];
 
-const USED_COLORS: &str = "local COLOR_ROLES = {
-  \"primary\",
-  \"secondary\",
-  \"tertiary\",
-  \"error\",
-  \"on_surface\",
-  \"on_surface_variant\",
-  \"outline_variant\",
-}";
+/// The color roles the plugin draws with, spelled as the snapshot spells them.
+const USED_COLORS: &str = include_str!("luau/used_colors.lua");
 
-const ENCODE_REQUEST: &str = r#"local function encodeRequest(request)
-  local head = noctalia.json.encode({
-    boot = request.boot,
-    entry = request.entry,
-    event = request.event,
-    payload = request.payload or {},
-  })
-  local host = noctalia.json.encode(M.host)
-  if type(head) == "string" and type(host) == "string"
-    and head:sub(1, 1) == "{" and head:sub(-1, -1) == "}"
-    and host:sub(1, 1) == "{" and host:sub(-1, -1) == "}" then
-    return string.sub(head, 1, -2)
-      .. ',"config":' .. CONFIG_JSON
-      .. ',"state":' .. STATE_JSON
-      .. ',"host":' .. host .. "}"
-  end
-  return noctalia.json.encode(encodeBytes(request))
-end"#;
+/// Builds a request out of the parts the bridge already encoded, so a key
+/// press does not re-encode the whole config and state.
+const ENCODE_REQUEST: &str = include_str!("luau/encode_request.lua");
 
-const SNAPSHOT: &str = r#"local function snapshot(event)
-  local fixed = {
-    setting = {},
-    colors = {},
-  }
-  if M.entry == "timed_indicator" then
-    fixed.bar = {
-      vertical = invoke(barWidget, "isVertical"),
-      output_name = invoke(barWidget, "outputName"),
-    }
-  end
-  for _, path in ipairs(SETTING_PATHS) do
-    fixed.setting[path] = invoke(noctalia, "getSetting", path)
-  end
-  for _, role in ipairs(COLOR_ROLES) do
-    fixed.colors[role] = invoke(noctalia, "getColor", role)
-  end
-  local live = {
-    now_ms = invoke(noctalia, "nowMs") or 0,
-    timed_state_version = STATE_VERSION,
-  }
-  if event == "load" or event == "activate" or event == "action"
-    or event == "right_click" then
-    live.timed_last_command = noctalia.state.get("timed.lastCommand")
-  end
-  if M.entry == "service" and event == "load" then
-    live.timed_command = noctalia.state.get("timed.command")
-  end
-  if M.entry == "panel" and event == "open" then
-    live.timed_colors = noctalia.state.get("timed.colors")
-  end
-  return live, fixed
-end"#;
+/// Snapshots only the settings and colors each entry reads, for the events
+/// that need them.
+const SNAPSHOT: &str = include_str!("luau/snapshot.lua");
 
-const WRITE_REQUEST: &str = r#"local function writeRequest(request)
-  sequence += 1
-  local target = REQUEST_DIR .. "/" .. string.format("%012d", sequence) .. ".json"
-  local live, fixed = snapshot(request.event)
-  for key, value in pairs(live) do
-    fixed[key] = value
-  end
-  M.host = fixed
-  request.host = M.host
-  local ok, err = noctalia.writeFile(target, encodeRequest(request))
-  if not ok then
-    noctalia.removeFile(target)
-    noctalia.log("noctalia bridge: spool write failed: " .. tostring(err))
-  end
-end"#;
+/// Spools one request to the helper directory; `ENCODE_REQUEST` has already
+/// defined the encoder by the time this runs.
+const WRITE_REQUEST: &str = include_str!("luau/write_request.lua");
 
-const ENTRY_SNAPSHOT: &str = r#"  if entry == "timed_indicator" then
-    SETTING_PATHS = { "shell.font_family" }
-  elseif entry == "panel" or entry == "launcher" then
-    SETTING_PATHS = { "shell.time_format", "shell.date_format" }
-    COLOR_ROLES = {}
-  else
-    SETTING_PATHS = {}
-    COLOR_ROLES = {}
-  end"#;
+/// Picks the settings and color roles to snapshot from the entry name, so a
+/// launcher query does not ask the shell for bar settings it cannot use.
+const ENTRY_SNAPSHOT: &str = include_str!("luau/entry_snapshot.lua");
+
 pub fn run() -> Option<ExitCode> {
     let mut args = env::args().skip(1);
     if args.next().as_deref() != Some("emit") {
@@ -157,6 +90,8 @@ fn emit(dir: &Path, helper: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Rewrites one generated file in place, leaving it untouched when the
+/// transform changes nothing.
 fn rewrite_file(
     path: &Path,
     transform: fn(&str) -> io::Result<String>,
@@ -169,49 +104,103 @@ fn rewrite_file(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one structural pass prunes the generated bridge"
-)]
+/// Trims the generated bridge down to the parts the plugin reads.
+///
+/// Every step gets its own function: they are independent text transforms.
+///
+/// Some steps assert. `drop_listed_lines` errors when one of the entries it
+/// removes survives, `drop_host_merge_helpers`, `install_snapshot` and
+/// `install_spool_writer` error when the function they replace is gone, and
+/// `keep_only_used_color_roles` errors when the `COLOR_ROLES` table has no end,
+/// though it is silent when the table is missing altogether. Those anchors are
+/// structure the plugin needs, so an upstream rename names the step.
+///
+/// The rest only tidy text and are silent by design: `add_font_family_setting`,
+/// `encode_the_response_in_place`, `drop_fixed_snapshot_plumbing`,
+/// `rewrite_setup`, `declare_state_texts`, `refresh_state_texts` and the three
+/// `replace` calls in `prune_panel` use a bare `String::replace`, so they no-op
+/// when the text is already absent. That is what lets them stay after the
+/// generator stops emitting the code they clean up: the output is the same
+/// either way. `prune_panel` keeps one closing check, which errors if the panel
+/// would still tick while closed.
 fn prune_bridge(source: &str) -> io::Result<String> {
-    let mut fixed = source.to_owned();
-    for role in RETIRED {
-        fixed = fixed.replace(&format!("  \"{role}\",\n"), "");
-        if fixed.contains(&format!("\"{role}\"")) {
-            return Err(io::Error::other(format!(
-                "the bridge still lists {role}"
-            )));
+    let mut bridge = source.to_owned();
+    drop_listed_lines(
+        &mut bridge,
+        &RETIRED_COLOR_ROLES,
+        "the bridge still lists",
+    )?;
+    drop_listed_lines(&mut bridge, &UNUSED_SETTINGS, "the bridge still reads")?;
+    add_font_family_setting(&mut bridge);
+    keep_only_used_color_roles(&mut bridge)?;
+    encode_the_response_in_place(&mut bridge);
+    drop_fixed_snapshot_plumbing(&mut bridge);
+    drop_host_merge_helpers(&mut bridge)?;
+    install_snapshot(&mut bridge)?;
+    install_spool_writer(&mut bridge)?;
+    rewrite_setup(&mut bridge);
+    declare_state_texts(&mut bridge);
+    refresh_state_texts(&mut bridge);
+    Ok(bridge)
+}
+
+/// Removes the quoted, comma-terminated table entries named in `listed`.
+///
+/// `rejection` opens the error message, so a leftover entry names the check it
+/// would fail.
+fn drop_listed_lines(
+    bridge: &mut String,
+    listed: &[&str],
+    rejection: &str,
+) -> io::Result<()> {
+    for entry in listed {
+        *bridge = bridge.replace(&format!("  \"{entry}\",\n"), "");
+        if bridge.contains(&format!("\"{entry}\"")) {
+            return Err(io::Error::other(format!("{rejection} {entry}")));
         }
     }
-    for path in UNUSED_SETTINGS {
-        fixed = fixed.replace(&format!("  \"{path}\",\n"), "");
-        if fixed.contains(&format!("\"{path}\"")) {
-            return Err(io::Error::other(format!(
-                "the bridge still reads {path}"
-            )));
-        }
-    }
+    Ok(())
+}
+
+/// Puts the font next to the two time formats, because the widget cache reads
+/// it from the snapshot instead of asking the shell for it.
+fn add_font_family_setting(bridge: &mut String) {
     let time_format = "  \"shell.time_format\",\n";
-    if fixed.contains(time_format)
-        && !fixed.contains("  \"shell.font_family\",\n")
+    if bridge.contains(time_format)
+        && !bridge.contains("  \"shell.font_family\",\n")
     {
-        fixed = fixed.replace(
+        *bridge = bridge.replace(
             time_format,
             &format!("{time_format}  \"shell.font_family\",\n"),
         );
     }
-    if let Some(start) = fixed.find("local COLOR_ROLES = {") {
-        let Some(offset) = fixed[start..].find("\n}\n") else {
-            return Err(io::Error::other("cannot find the end of COLOR_ROLES"));
-        };
-        let end = start.saturating_add(offset).saturating_add(3);
-        fixed.replace_range(start..end, &format!("{USED_COLORS}\n"));
-    }
-    fixed = fixed
-        .replace(
-            "noctalia.json.encode(encodeBytes(response))",
-            "noctalia.json.encode(response)",
-        )
+}
+
+/// Swaps the snapshot's color role table for the roles the plugin draws with.
+fn keep_only_used_color_roles(bridge: &mut String) -> io::Result<()> {
+    let Some(start) = bridge.find("local COLOR_ROLES = {") else {
+        return Ok(());
+    };
+    let Some(offset) = bridge[start..].find("\n}\n") else {
+        return Err(io::Error::other("cannot find the end of COLOR_ROLES"));
+    };
+    let end = start.saturating_add(offset).saturating_add(3);
+    bridge.replace_range(start..end, &format!("{USED_COLORS}\n"));
+    Ok(())
+}
+
+/// Encodes the response directly: the bridge no longer has a byte copy step,
+/// and the value is already a JSON string.
+fn encode_the_response_in_place(bridge: &mut String) {
+    *bridge = bridge.replace(
+        "noctalia.json.encode(encodeBytes(response))",
+        "noctalia.json.encode(response)",
+    );
+}
+
+/// Drops the bookkeeping for a fixed host snapshot the helper no longer sends.
+fn drop_fixed_snapshot_plumbing(bridge: &mut String) {
+    *bridge = bridge
         .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
         .replace("    -- A fresh helper has no cached fixed snapshot.\n", "")
         .replace(
@@ -219,44 +208,68 @@ fn prune_bridge(source: &str) -> io::Result<String> {
             "",
         )
         .replace("    fixed_sent = false\n", "");
-    replace_function(&mut fixed, "local function sameValue", "\nend\n", "")?;
-    replace_function(&mut fixed, "local function mergeHost", "\nend\n", "")?;
+}
+
+/// Removes the helpers that merged a fixed snapshot with a live one, because
+/// the bridge now snapshots per request instead.
+fn drop_host_merge_helpers(bridge: &mut String) -> io::Result<()> {
+    replace_function(bridge, "local function sameValue", "\nend\n", "")?;
+    replace_function(bridge, "local function mergeHost", "\nend\n", "")
+}
+
+/// Replaces the snapshot with one that asks only for what the entry reads.
+fn install_snapshot(bridge: &mut String) -> io::Result<()> {
+    replace_function(bridge, "local function snapshot()", "\nend\n", SNAPSHOT)
+}
+
+/// Replaces the spool writer with one that reuses the encoded config and
+/// state, and adds the encoder it needs.
+fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
     replace_function(
-        &mut fixed,
-        "local function snapshot()",
-        "\nend\n",
-        SNAPSHOT,
-    )?;
-    replace_function(
-        &mut fixed,
+        bridge,
         "local function writeRequest(request)",
         "\nend\n",
         &format!("{ENCODE_REQUEST}\n\n{WRITE_REQUEST}"),
-    )?;
-    fixed = fixed.replace(
+    )
+}
+
+/// Teaches `M.setup` to pick the snapshot paths per entry, and drops the
+/// fixed snapshot it used to merge into `M.host`.
+fn rewrite_setup(bridge: &mut String) {
+    *bridge = bridge.replace(
         "  M.entry = entry\n",
         &format!("  M.entry = entry\n{ENTRY_SNAPSHOT}\n"),
     );
-    fixed = fixed.replace(
+    *bridge = bridge.replace(
         "  local host, fixed = snapshot()\n  M.host = mergeHost(fixed, host)\n  startStream()",
         "  startStream()",
     );
-    fixed = fixed.replacen(
+}
+
+/// Declares the cached config, state, and version texts next to `M.state`.
+fn declare_state_texts(bridge: &mut String) {
+    *bridge = bridge.replacen(
         "M.state = {}\n",
         "M.state = {}\nlocal CONFIG_JSON = \"{}\"\nlocal STATE_JSON = \"{}\"\nlocal STATE_VERSION = 0\n",
         1,
     );
-    fixed = fixed.replace(
+}
+
+/// Re-encodes the cached texts whenever the state changes, and bumps the
+/// version so the plugin can tell a fresh snapshot from a stale one.
+fn refresh_state_texts(bridge: &mut String) {
+    *bridge = bridge.replace(
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n",
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n  STATE_VERSION += 1\n  CONFIG_JSON = noctalia.json.encode(M.config) or \"{}\"\n  STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
     );
-    fixed = fixed.replace(
+    *bridge = bridge.replace(
         "    M.state = value or {}\n",
         "    M.state = value or {}\n    STATE_VERSION += 1\n    STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
     );
-    Ok(fixed)
 }
 
+/// Replaces one whole function, from `start_marker` to the `end_marker` that
+/// closes it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the source, function markers, and replacement text"
@@ -283,6 +296,8 @@ fn replace_function(
     Ok(())
 }
 
+/// Ticks the panel only while it is open: the ring and the rows are the only
+/// things that need a per-second repaint, and the bar draws its own.
 fn prune_panel(source: &str) -> io::Result<String> {
     let fixed = source
         .replace(

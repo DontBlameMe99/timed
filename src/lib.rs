@@ -5,6 +5,7 @@ mod i18n;
 pub mod launcher;
 mod math;
 pub mod panel;
+mod redraw;
 pub mod service;
 mod sync;
 pub mod timer;

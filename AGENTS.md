@@ -9,6 +9,41 @@ shared bridge, `plugin.toml`, translations, assets, and the static helper.
 `catalog.toml` must match, so metadata and settings live in `noctalia.toml` and
 `catalog.toml`, and `timed/` is regenerated rather than edited.
 
+## Source
+
+`src/` is one module per concern, and a module becomes a directory once it
+outgrows a screenful. Read the `//!` doc at the top of a module before you
+change it; each one says what that file owns.
+
+- `timer/` — the saved timer shape and its arithmetic (`mod.rs`), the shell
+  clock and the formatted end times (`clock.rs`), the command channel the
+  entries publish to the service (`commands.rs`).
+- `service/` — the loop that owns the list and the wake-ups (`mod.rs`), command
+  and IPC handling (`commands.rs`), load, normalize, and publish (`store.rs`).
+- `widget/` — the bar entry (`mod.rs`), the render cache (`memo.rs`), the tree
+  and its ops (`render.rs`), when to wake again (`schedule.rs`), the ring
+  picture and its file (`ring.rs`), config to label, badge, and tooltip
+  (`label.rs`).
+- `panel/` — the panel entry and its render cache (`mod.rs`), rows and the
+  values they draw (`rows.rs`), the new-timer controls (`controls.rs`).
+- `launcher/` — the launcher and global entries (`mod.rs`), the rows and their
+  cache (`rows.rs`).
+- `duration/` — units and the public surface (`mod.rs`), parsing (`parse.rs`),
+  drawn text (`format.rs`), when that text next changes (`schedule.rs`).
+- `urgency.rs` — the urgency levels, the threshold rule, and the theme colors.
+- `redraw.rs` — what a render cache shares: the compare-and-swap that skips a
+  pass drawing the same picture, and the check that follows the published list.
+- `emit/` — the generated plugin tree, with the Luau snippets as real files
+  under `luau/`.
+- `i18n.rs`, `translations.rs`, `file.rs`, `math.rs`, `sync.rs` — the shared
+  small pieces.
+
+Tests sit next to the code they exercise, and the three rules that used to be
+copied per entry now have one home each: the "longer than a day left" boundary
+is `duration::WITHIN_A_DAY_MS`, the urgency threshold is
+`urgency::next_threshold_change_ms`, and every cache's "would this draw the same
+picture" check goes through `redraw`. Change a rule there, not at a call site.
+
 ## Checks
 
 CI runs these:

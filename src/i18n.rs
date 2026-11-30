@@ -24,7 +24,15 @@ fn lookup_template<'a>(ctx: &'a Context, key: &'a str) -> &'a str {
         .unwrap_or(key)
 }
 
-fn needs_context(template: &str, params: &[(&str, String)]) -> bool {
+/// Whether the local renderer cannot do the job and the host's translator has
+/// to.
+///
+/// That is a template with no `{` at all, or a value that brings its own
+/// braces, which only the host replaces in sequence. The two checks are on the
+/// literal brace rather than on a complete placeholder: a template whose only
+/// brace is unmatched still goes through the local renderer, which copies it
+/// through unchanged.
+fn needs_host_translator(template: &str, params: &[(&str, String)]) -> bool {
     template.find('{').is_none()
         || params.iter().any(|(_, value)| value.contains('{'))
 }
@@ -61,7 +69,7 @@ pub fn tr(ctx: &Context, key: &str, params: &[(&str, String)]) -> String {
         return ctx.tr(key, params);
     }
     let template = lookup_template(ctx, key);
-    if needs_context(template, params) {
+    if needs_host_translator(template, params) {
         return ctx.tr(key, params);
     }
     render(template, params)

@@ -1,0 +1,224 @@
+//! The progress ring the widget draws: the picture it builds, the markup it and
+//! the count badge are written with, the file that picture lives in, and the
+//! ops that put it on the bar.
+
+use std::f64::consts::TAU;
+use std::fs;
+use std::path::Path;
+use std::process;
+use std::sync::Mutex;
+
+use noctalia_rs::{Context, Op};
+use serde_json::Value;
+
+use super::Widget;
+use super::label::{badge_role, color};
+use crate::file;
+use crate::sync::lock;
+use crate::timer::Timer;
+use crate::urgency::Colors;
+
+const RING_SIZE: u32 = 26;
+const RING_VIEWBOX: u32 = 40;
+const RING_RADIUS: u32 = 16;
+const RING_STROKE: u32 = 4;
+const ARC_FALLBACK: &str = "#CBA6F7";
+const TRACK_FALLBACK: &str = "#4C4F69";
+/// The arc is redrawn in `1 / RING_STEPS` of the circle. At 26 px that is a
+/// third of a pixel, so quantizing saves the file write without a visible
+/// change.
+pub(super) const RING_STEPS: u16 = 200;
+
+pub(super) struct Ring<'a> {
+    pub(super) timer: Option<&'a Timer>,
+    pub(super) count: usize,
+    pub(super) show_count: bool,
+    pub(super) colors: &'a Colors,
+}
+
+impl Ring<'_> {
+    fn picture(&self, ctx: &Context) -> Picture {
+        let now = ctx.now_ms;
+        let role = badge_role(self.timer, now, self.colors);
+        Picture {
+            arc: color(ctx, role, ARC_FALLBACK).to_owned(),
+            track: color(ctx, "outline_variant", TRACK_FALLBACK).to_owned(),
+            step: self
+                .timer
+                .filter(|timer| timer.seconds > 0)
+                .map_or(RING_STEPS, |timer| {
+                    timer.fraction_step(now, RING_STEPS)
+                }),
+            count: self.show_count.then_some(self.count),
+        }
+    }
+}
+
+/// What the ring draws. Keeping it lets a render with the same picture skip
+/// the file write.
+#[derive(Debug, PartialEq)]
+pub(super) struct Picture {
+    arc: String,
+    track: String,
+    step: u16,
+    count: Option<usize>,
+}
+
+impl Picture {
+    fn svg(&self, ctx: &Context) -> String {
+        let circumference = TAU * f64::from(RING_RADIUS);
+        let fraction = f64::from(self.step) / f64::from(RING_STEPS);
+        let offset = circumference * (1.0 - fraction);
+        let count = count_markup(ctx, &self.arc, self.count);
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{RING_VIEWBOX}\" height=\"{RING_VIEWBOX}\" viewBox=\"0 0 {RING_VIEWBOX} {RING_VIEWBOX}\">\
+             <circle cx=\"20\" cy=\"20\" r=\"{RING_RADIUS}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{RING_STROKE}\"/>\
+             <circle cx=\"20\" cy=\"20\" r=\"{RING_RADIUS}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{RING_STROKE}\" stroke-dasharray=\"{circumference:.2}\" stroke-dashoffset=\"{offset:.2}\" stroke-linecap=\"round\" transform=\"rotate(-90 20 20)\"/>\
+             {count}</svg>",
+            self.track, self.arc
+        )
+    }
+}
+
+static FONT: Mutex<Option<String>> = Mutex::new(None);
+
+/// The shell's font family, read once per process because it does not change
+/// while the bar runs.
+fn font_family(ctx: &Context) -> String {
+    let mut font = lock(&FONT);
+    font.get_or_insert_with(|| {
+        ctx.setting("shell.font_family")
+            .and_then(Value::as_str)
+            .unwrap_or("sans-serif")
+            .to_owned()
+    })
+    .clone()
+}
+
+/// The count badge as SVG text, or nothing when the ring shows no count.
+///
+/// Its coordinates sit on the same centre and inside the same view box as the
+/// circles above, so they move with [`RING_VIEWBOX`] and the ring geometry.
+fn count_markup(ctx: &Context, arc: &str, count: Option<usize>) -> String {
+    count.map_or_else(String::new, |total| {
+        format!(
+            "<text x=\"20\" y=\"26\" text-anchor=\"middle\" font-family=\"{}\" font-size=\"19\" font-weight=\"bold\" fill=\"{arc}\">{total}</text>",
+            xml_escape(&font_family(ctx))
+        )
+    })
+}
+
+/// A font name safe to put in an attribute of the ring markup.
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+impl Widget {
+    /// Writes the ring file when the picture moved and shows the image. It
+    /// returns false when the file cannot be written, so the caller draws the
+    /// text tree instead.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the context, the render spec, and the op sink"
+    )]
+    pub(super) fn write_ring(
+        &mut self,
+        ctx: &Context,
+        ring: &Ring<'_>,
+        ops: &mut Vec<Op>,
+    ) -> bool {
+        let picture = ring.picture(ctx);
+        if self.ring.as_ref() == Some(&picture) {
+            self.show_image(ctx, ops);
+            return true;
+        }
+        if !write_ring_file(ctx, self, &picture.svg(ctx)) {
+            return false;
+        }
+        self.ring = Some(picture);
+        self.show_image(ctx, ops);
+        true
+    }
+
+    fn show_image(&mut self, ctx: &Context, ops: &mut Vec<Op>) {
+        if self.image_set {
+            return;
+        }
+        let path = ring_path(ctx, self).map_or_else(String::new, |path| {
+            path.to_string_lossy().into_owned()
+        });
+        ops.push(Op::BarImage {
+            path,
+            preserve: true,
+            width: RING_SIZE,
+            height: RING_SIZE,
+        });
+        self.image_set = true;
+    }
+}
+
+fn write_ring_file(ctx: &Context, widget: &mut Widget, svg: &str) -> bool {
+    ring_path(ctx, widget)
+        .is_some_and(|path| file::write_atomic(path, svg).is_ok())
+}
+
+/// The ring file keeps the name it got on the first render, so the image op
+/// always points at the same file.
+fn ring_path<'a>(ctx: &Context, widget: &'a mut Widget) -> Option<&'a Path> {
+    if widget.path.is_none() {
+        // Each bar runs its helper with the same data directory. When the
+        // output name is unavailable at load, a clock alone can name the
+        // same file for two processes starting in the same millisecond.
+        let name = format!(
+            "{}-{}-{}",
+            ctx.bar_output_name().unwrap_or("bar"),
+            process::id(),
+            ctx.now_ms
+        );
+        widget.path =
+            Some(ctx.data_dir.join(format!("ring-{}.svg", sanitize(&name))));
+    }
+    widget.path.as_deref()
+}
+
+fn sanitize(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric()
+                || character == '_'
+                || character == '-'
+            {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Removes the ring file this helper wrote, so the shared data directory does
+/// not collect one file per bar per session.
+pub(super) fn cleanup(widget: &mut Widget) {
+    if let Some(path) = widget.path.take() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_escape_matches_plugin_output() {
+        assert_eq!(xml_escape("a&b\"<c>"), "a&amp;b&quot;&lt;c&gt;");
+    }
+
+    #[test]
+    fn sanitize_keeps_safe_name_characters() {
+        assert_eq!(sanitize("DP-1-1700"), "DP-1-1700");
+        assert_eq!(sanitize("a b/c"), "a_b_c");
+    }
+}

@@ -1,22 +1,30 @@
 //! Shared timer state, persistence shape, and command channel.
 
-use std::cell::RefCell;
-use std::cmp::Ordering;
-use std::sync::Mutex;
-use std::thread_local;
+mod clock;
+mod commands;
 
-use noctalia_rs::{Context, Op};
+use std::cmp::Ordering;
+
+use noctalia_rs::Context;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::duration::DAY;
 use crate::i18n::tr;
 use crate::math::{quotient, remainder};
-use crate::sync::lock;
+
+pub use self::clock::{Clock, format_time};
+pub(crate) use self::commands::seed_sequence;
+pub use self::commands::{send, start_command, toggle_id};
 
 /// Key the service publishes the timer list to. This is the bridge's shared
 /// plugin state key, so every entry renders when the list changes.
 pub const STATE_KEY: &str = "timed.state";
+
+// The Luau side spells these three literally in `src/emit/luau/snapshot.lua`,
+// so renaming a constant here without renaming it there is silent: the entry
+// keeps asking the host for the old key and never sees the value, and nothing
+// in `emit` generates the names to catch it. Change both sides together.
 pub const COMMAND_KEY: &str = "timed.command";
 pub const LAST_COMMAND_KEY: &str = "timed.lastCommand";
 pub const COLORS_KEY: &str = "timed.colors";
@@ -139,12 +147,6 @@ impl Timer {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct List {
-    #[serde(default)]
-    pub timers: Vec<Timer>,
-}
-
 /// Uses the timer's message, or the translated duration label.
 #[must_use]
 pub(crate) fn message_or_label(
@@ -168,65 +170,6 @@ pub fn state_revision(ctx: &Context) -> Option<i64> {
     ctx.host.get("timed_state_version").and_then(Value::as_i64)
 }
 
-type TimeCache = Vec<(String, i64, String)>;
-
-thread_local! {
-    static TIMES: RefCell<TimeCache> = const { RefCell::new(Vec::new()) };
-}
-
-/// Formats a timer end time. The shell asks for the same end time on every
-/// render, so keep the last few results instead of formatting through chrono
-/// again each second.
-#[must_use]
-pub fn format_time(ctx: &Context, format: &str, seconds: i64) -> String {
-    if let Some(cached) = TIMES.with(|times| {
-        times
-            .borrow()
-            .iter()
-            .find(|(pattern, at, _)| pattern == format && *at == seconds)
-            .map(|(_, _, text)| text.clone())
-    }) {
-        return cached;
-    }
-    let text = ctx.format_time_at(format, Some(seconds), None);
-    TIMES.with(|slot| {
-        let mut cache = slot.borrow_mut();
-        if cache.len() >= 64 {
-            cache.remove(0);
-        }
-        cache.push((format.to_owned(), seconds, text.clone()));
-    });
-    text
-}
-
-/// The render clock and the shell's time and date formats, read once per
-/// event.
-#[derive(Clone, Debug, Default, Hash)]
-pub struct Clock {
-    pub now: i64,
-    pub time: String,
-    pub date: String,
-}
-
-impl Clock {
-    #[must_use]
-    pub fn read(ctx: &Context) -> Self {
-        Self {
-            now: ctx.now_ms,
-            time: ctx
-                .setting("shell.time_format")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            date: ctx
-                .setting("shell.date_format")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-        }
-    }
-}
-
 pub fn sort(timers: &mut [Timer]) {
     timers.sort_by(|left, right| match (left.paused, right.paused) {
         (false, true) => Ordering::Less,
@@ -241,74 +184,10 @@ pub fn sort(timers: &mut [Timer]) {
     });
 }
 
-/// The service seeds this from its saved command. Entries only issue new
-/// commands through `send`.
-static SEQUENCE: Mutex<Option<i64>> = Mutex::new(None);
-
-pub(crate) fn seed_sequence(value: i64) {
-    *lock(&SEQUENCE) = Some(value);
-}
-
-fn next_sequence(ctx: &Context) -> i64 {
-    let mut sequence = lock(&SEQUENCE);
-    let current = sequence.unwrap_or_else(|| {
-        ctx.host
-            .get("timed_last_command")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-    });
-    let next = ctx.now_ms.max(current.saturating_add(1));
-    *sequence = Some(next);
-    next
-}
-
-/// Publishes a command for the service. Every command carries a sequence
-/// number so a stale write is ignored.
-#[must_use]
-pub fn send(ctx: &Context, mut command: Value) -> Op {
-    if let Some(object) = command.as_object_mut() {
-        object.insert("n".to_owned(), json!(next_sequence(ctx)));
-    }
-    Op::state(COMMAND_KEY, command)
-}
-
-/// Starts a timer, carrying the message into its notification.
-#[must_use]
-pub fn start_command(ctx: &Context, seconds: i64, message: Option<&str>) -> Op {
-    let mut command = json!({ "action": "start", "seconds": seconds });
-    if let (Some(body), Some(object)) = (message, command.as_object_mut()) {
-        object.insert("message".to_owned(), json!(body));
-    }
-    send(ctx, command)
-}
-
-#[must_use]
-pub fn toggle(ctx: &Context, timer: Option<&Timer>) -> Option<Op> {
-    let entry = timer?;
-    Some(toggle_command(ctx, entry.paused, &entry.id))
-}
-
-#[must_use]
-pub fn toggle_id(ctx: &Context, id: &str) -> Option<Op> {
-    let paused = ctx
-        .state
-        .get("timers")?
-        .as_array()?
-        .iter()
-        .find(|timer| timer.get("id").and_then(Value::as_str) == Some(id))?
-        .get("paused")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    Some(toggle_command(ctx, paused, id))
-}
-
-fn toggle_command(ctx: &Context, paused: bool, id: &str) -> Op {
-    let action = if paused { "resume" } else { "pause" };
-    send(ctx, json!({ "action": action, "id": id }))
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::test_context;
 
@@ -419,41 +298,5 @@ mod tests {
         assert!(!timer.within(480_999, 20));
         assert!(timer.within(301_000, 50));
         assert!(!timer.within(300_999, 50));
-    }
-
-    #[test]
-    fn serialized_shape_matches_saved_file() {
-        let list = List {
-            timers: vec![running()],
-        };
-        let value = serde_json::to_value(&list).expect("value");
-        assert_eq!(
-            value,
-            json!({ "timers": [{
-                "id": "one",
-                "seconds": 600,
-                "label": "10m",
-                "paused": false,
-                "endsAt": 601_000
-            }]})
-        );
-    }
-
-    #[test]
-    fn toggle_id_defaults_a_missing_paused_flag_to_running() {
-        let ctx = test_context::context(
-            "action",
-            json!({}),
-            json!({ "timers": [{
-                "id": "one",
-                "seconds": 60,
-                "label": "1m"
-            }] }),
-            json!({}),
-        );
-        let op = toggle_id(&ctx, "one").expect("command");
-        let value = serde_json::to_value(op).expect("op");
-        assert_eq!(value["value"]["action"], json!("pause"));
-        assert_eq!(value["value"]["id"], json!("one"));
     }
 }

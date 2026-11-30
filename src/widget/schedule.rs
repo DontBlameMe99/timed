@@ -1,0 +1,246 @@
+//! When the widget's next pass is due.
+//!
+//! The bar repaints on the host's clock, so most passes find nothing new.
+//! Rather than poll at a fixed rate, the widget asks for the delay after which
+//! something it shows could move: the remaining time text, the urgency color,
+//! or a step of the ring. This file picks that delay and keeps the request it
+//! last sent, so the same interval is not pushed twice.
+
+use noctalia_rs::Op;
+
+use super::Widget;
+use super::label::Config;
+use super::ring::RING_STEPS;
+use crate::duration;
+use crate::timer::Timer;
+use crate::urgency;
+
+/// The shortest interval the host is asked for, so a fast timer cannot spin the
+/// bar.
+const MIN_INTERVAL_MS: i64 = 1_000;
+/// How long a list without a running timer waits: a paused timer's text cannot
+/// move on its own.
+const IDLE_INTERVAL_MS: i64 = 60_000;
+/// How long a hidden bar waits before it asks for the timer list again.
+pub(super) const HIDDEN_INTERVAL_MS: i64 = 86_400_000;
+
+/// Asks the host to wake the widget again in `ms`, once per change.
+pub(super) fn set_interval(widget: &mut Widget, ms: i64, ops: &mut Vec<Op>) {
+    if widget.interval == Some(ms) {
+        return;
+    }
+    widget.interval = Some(ms);
+    ops.push(Op::set_interval(ms.unsigned_abs()));
+}
+
+/// Milliseconds until the bar has to be drawn again.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the timer list, display settings, clock, and render mode"
+)]
+pub(super) fn next_interval(
+    timers: &[Timer],
+    config: &Config,
+    now: i64,
+    fallback: bool,
+) -> i64 {
+    if timers.is_empty() && config.hide_when_idle {
+        return HIDDEN_INTERVAL_MS;
+    }
+    if !timers.iter().any(|timer| !timer.paused) {
+        return IDLE_INTERVAL_MS;
+    }
+    let mut delay = HIDDEN_INTERVAL_MS;
+    for timer in timers.iter().filter(|timer| !timer.paused) {
+        let remaining = timer.remaining_ms(now);
+        delay = delay.min(remaining);
+        if let Some(next) = duration::next_detailed_change_ms(remaining) {
+            delay = delay.min(next);
+        }
+    }
+    if let Some(nearest) = timers.first() {
+        let remaining = nearest.remaining_ms(now);
+        if config.colors.use_urgency
+            && let Some(next) =
+                urgency::next_threshold_change_ms(nearest, remaining)
+        {
+            delay = delay.min(next);
+        }
+        if config.show_progress
+            && !fallback
+            && let Some(next) = next_ring_change_ms(nearest, now)
+        {
+            delay = delay.min(next);
+        }
+    }
+    delay.clamp(MIN_INTERVAL_MS, HIDDEN_INTERVAL_MS)
+}
+
+/// Milliseconds until the nearest timer's ring step changes.
+fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
+    timer.next_fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::slice;
+
+    use super::*;
+    use crate::urgency::Colors;
+    use crate::widget::fixtures::running;
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the fixture mirrors two independent widget settings"
+    )]
+    fn config(show_progress: bool, use_urgency: bool) -> Config {
+        Config {
+            show_text: true,
+            show_count: true,
+            show_progress,
+            hide_when_idle: false,
+            colors: Colors {
+                use_urgency,
+                ..Colors::defaults()
+            },
+        }
+    }
+
+    #[test]
+    fn interval_waits_for_the_next_visible_change() {
+        let now: i64 = 1_800_000_000_000;
+        let long = Timer {
+            seconds: 86_400,
+            ends_at: Some(now.saturating_add(86_400_000)),
+            ..running()
+        };
+        assert_eq!(
+            next_interval(
+                slice::from_ref(&long),
+                &config(true, true),
+                now,
+                false
+            ),
+            216_001
+        );
+
+        let short = Timer {
+            seconds: 120,
+            ends_at: Some(now.saturating_add(120_000)),
+            ..running()
+        };
+        let timers = [long, short];
+        assert_eq!(
+            next_interval(&timers, &config(false, true), now, false),
+            31_000
+        );
+
+        let mut paused = running();
+        paused.paused = true;
+        paused.ends_at = None;
+        paused.remaining_ms = Some(60_000);
+        assert_eq!(
+            next_interval(
+                slice::from_ref(&paused),
+                &config(true, true),
+                now,
+                false
+            ),
+            IDLE_INTERVAL_MS
+        );
+
+        let mut hidden = config(true, true);
+        hidden.hide_when_idle = true;
+        assert_eq!(next_interval(&[], &hidden, now, false), HIDDEN_INTERVAL_MS);
+    }
+
+    #[test]
+    fn interval_tracks_urgency_only_when_it_changes_color() {
+        let now = 1_000;
+        let mut timer = running();
+        timer.seconds = 300;
+        timer.ends_at = Some(152_000);
+        assert_eq!(
+            next_interval(
+                slice::from_ref(&timer),
+                &config(false, true),
+                now,
+                false
+            ),
+            1_000
+        );
+        assert_eq!(
+            next_interval(
+                slice::from_ref(&timer),
+                &config(false, false),
+                now,
+                false
+            ),
+            2_000
+        );
+    }
+
+    #[test]
+    fn ring_change_lands_on_the_quantization_boundary() {
+        let timer = Timer {
+            seconds: 601,
+            ends_at: Some(602_000),
+            ..running()
+        };
+        let delay = next_ring_change_ms(&timer, 1_000).expect("ring change");
+        assert_eq!(delay, 1_503);
+        assert_eq!(timer.fraction_step_ms(601_000_i64, RING_STEPS), 200);
+        assert_eq!(
+            timer.fraction_step_ms(
+                601_000_i64.saturating_sub(delay),
+                RING_STEPS
+            ),
+            199
+        );
+        assert_eq!(
+            timer.fraction_step_ms(
+                601_000_i64.saturating_sub(delay).saturating_add(1),
+                RING_STEPS
+            ),
+            200
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the test replays the ring through every quantized step"
+    )]
+    fn ring_scheduling_visits_every_quantization_step() {
+        for seconds in [1_i64, 10, 59, 60, 61, 599, 600, 601, 3_600, 86_400] {
+            let mut remaining = seconds.saturating_mul(1_000);
+            let mut timer = Timer {
+                seconds,
+                ends_at: Some(remaining.saturating_add(1)),
+                ..running()
+            };
+            while remaining > 0 {
+                let step = timer.fraction_step_ms(remaining, RING_STEPS);
+                let Some(delay) = next_ring_change_ms(&timer, 1) else {
+                    break;
+                };
+                assert!(delay > 0 && delay <= remaining, "seconds {seconds}");
+                let boundary = remaining.saturating_sub(delay);
+                assert!(
+                    timer.fraction_step_ms(boundary, RING_STEPS) < step,
+                    "seconds {seconds}"
+                );
+                assert_eq!(
+                    timer.fraction_step_ms(
+                        boundary.saturating_add(1),
+                        RING_STEPS
+                    ),
+                    step,
+                    "seconds {seconds}"
+                );
+                remaining = boundary;
+                timer.ends_at = Some(remaining.saturating_add(1));
+            }
+        }
+    }
+}

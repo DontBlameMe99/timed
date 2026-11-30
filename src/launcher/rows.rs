@@ -1,171 +1,91 @@
-//! Timed launcher provider.
+//! The rows the launcher lists: one per timer action, plus the hints and the
+//! row that starts a new timer.
 //!
-//!   /timer 1h5      start a 1 hour 5 minute timer
-//!   /timer 1s4h     units may appear in any order
-//!   /timer 3h2s message   use the message in the notification
-//!   /timer          show how to start a new timer
-//!   /timer pause    list running timers to pause
-//!   /timer resume   list paused timers to resume
-//!   /timer stop     list timers to stop
-//!   /timer stop all stop every timer
+//! The launcher redraws on every keystroke and every state event, so the rows
+//! are remembered along with the values they were built from.
 
-use std::mem;
-use std::sync::Mutex;
-
-use noctalia_rs::{Context, Op, Result};
+use noctalia_rs::Context;
 use serde_json::{Value, json};
 
 use crate::duration;
 use crate::i18n::tr;
-use crate::sync::lock;
+use crate::redraw::Redraw;
 use crate::timer::{self, Clock, Timer, message_or_label};
 
-#[derive(Default)]
-struct RowCache {
+/// The rows the last query produced, and the values they were built from.
+///
+/// A query repeats several times a second while a message is typed, and the
+/// host sends a state event for every tick, so a hit skips the translation
+/// lookups and the JSON build.
+pub(super) struct RowCache {
     query: String,
     revision: Option<i64>,
     state: Option<Value>,
     timers: Vec<Timer>,
-    tokens: Vec<(u64, bool)>,
-    scratch: Vec<(u64, bool)>,
+    redraw: Redraw<(u64, bool)>,
     time: String,
     date: String,
     rows: Vec<Value>,
 }
 
+/// What a query asks for this pass: the verb it lists, the clock its rows would
+/// draw, and the published list behind them.
+///
+/// The caller reads it once and hands it to the cache, so a hit compares against
+/// the same values the rows were built from without reading the host again.
+struct QueryKey<'a> {
+    name: &'a str,
+    clock: &'a Clock,
+    revision: Option<i64>,
+    state: Option<&'a Value>,
+}
+
 impl RowCache {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the cache lookup needs the query, state revision, and clock"
-    )]
-    fn hit(
-        &mut self,
-        name: &str,
-        revision: Option<i64>,
-        state: Option<&Value>,
-        clock: &Clock,
-    ) -> Option<Vec<Value>> {
-        if self.query != name
-            || match (self.revision, revision) {
+    /// The remembered rows, when nothing a row shows has changed.
+    ///
+    /// The tokens are recorded even on a token miss, so the next query compares
+    /// against the times this one drew. The caller reads the key once and hands
+    /// it in, so a hit does not read the host's settings a second time.
+    ///
+    /// The revision check stays local, and differs from
+    /// [`crate::redraw::PublishedCache::follow`] on purpose: this cache keeps
+    /// the published list even while a revision answers for it, so a revision
+    /// that disappears is still caught by comparing the list, and a hit is only
+    /// possible when the rows would really repeat. The panel and the widget
+    /// drop the list while a revision is there, which is why their check needs
+    /// the extra clause and this one does not.
+    fn cached_rows(&mut self, key: &QueryKey<'_>) -> Option<Vec<Value>> {
+        if self.query != key.name
+            || match (self.revision, key.revision) {
                 (Some(previous), Some(current)) => previous != current,
-                _ => self.state.as_ref() != state,
+                _ => self.state.as_ref() != key.state,
             }
-            || self.time != clock.time
-            || self.date != clock.date
+            || self.time != key.clock.time
+            || self.date != key.clock.date
         {
             return None;
         }
-        tokens_into(&self.timers, clock.now, &mut self.scratch);
-        if self.scratch == self.tokens {
+        record_time_tokens(&self.timers, key.clock.now, self.redraw.begin());
+        if self.redraw.unchanged() {
             return Some(self.rows.clone());
         }
-        mem::swap(&mut self.tokens, &mut self.scratch);
         None
     }
 }
 
-struct Launcher {
-    suppressed: bool,
-    cache: Option<RowCache>,
-}
-
-impl Launcher {
-    const fn new() -> Self {
-        Self {
-            suppressed: false,
-            cache: None,
-        }
-    }
-}
-
-static LAUNCHER: Mutex<Launcher> = Mutex::new(Launcher::new());
-
-static GLOBAL: Mutex<bool> = Mutex::new(false);
-
-fn results(text: String, rows: Vec<Value>) -> Vec<Op> {
-    vec![Op::LauncherResults { text, rows }]
-}
-
-fn take_suppression(source: &str, suppressed: &mut bool) -> bool {
-    let skip = source == "state" && *suppressed;
-    *suppressed = false;
-    skip
-}
-
-const fn set_suppression(suppressed: &mut bool, ops: &[Op]) {
-    *suppressed = !ops.is_empty();
-}
-
-/// Handles one launcher event.
-///
-/// # Errors
-/// The signature matches the entry contract; this handler does not fail.
-pub fn update(ctx: &Context) -> Result<Vec<Op>> {
-    match ctx.event.as_str() {
-        "query" => {
-            let text = ctx.payload_str("text").unwrap_or_default();
-            let source = ctx.payload_str("source").unwrap_or_default();
-            let mut launcher = lock(&LAUNCHER);
-            if take_suppression(&source, &mut launcher.suppressed) {
-                return Ok(Vec::new());
-            }
-            let rows = rows(ctx, &text, &mut launcher.cache);
-            Ok(results(text, rows))
-        }
-        "activate" => {
-            let id = ctx.payload_str("id").unwrap_or_default();
-            let ops = activate(ctx, &id);
-            // The original clears its query after sending a command so the
-            // following state change does not redraw stale rows.
-            set_suppression(&mut lock(&LAUNCHER).suppressed, &ops);
-            Ok(ops)
-        }
-        _ => Ok(Vec::new()),
-    }
-}
-/// Handles one unprefixed launcher query when Timed is set to be always
-/// available.
-///
-/// # Errors
-/// The signature matches the entry contract; this handler does not fail.
-pub fn global(ctx: &Context) -> Result<Vec<Op>> {
-    match ctx.event.as_str() {
-        "query" => {
-            let text = ctx.payload_str("text").unwrap_or_default();
-            let source = ctx.payload_str("source").unwrap_or_default();
-            let mut suppressed = lock(&GLOBAL);
-            let skip = take_suppression(&source, &mut suppressed);
-            drop(suppressed);
-            if skip || !ctx.config_bool("always_available", false) {
-                return Ok(results(text, Vec::new()));
-            }
-            let query = text.trim_ascii();
-            if duration::split(query).is_none() {
-                return Ok(results(text, Vec::new()));
-            }
-            let row = start_row(ctx, query);
-            Ok(results(text, vec![row]))
-        }
-        "activate" => {
-            let id = ctx.payload_str("id").unwrap_or_default();
-            let ops = activate(ctx, &id);
-            let mut suppressed = lock(&GLOBAL);
-            set_suppression(&mut suppressed, &ops);
-            Ok(ops)
-        }
-        _ => Ok(Vec::new()),
-    }
-}
-
+/// One verb offered on one timer, such as pausing the two hour timer.
 struct Action<'a> {
     name: &'a str,
     timer: &'a Timer,
 }
 
+/// The timer's message when it has one, else its duration label, which is what
+/// the shell shows for a timer across every entry.
 fn title(ctx: &Context, timer: &Timer) -> String {
     message_or_label(ctx, timer, "launcher.timer")
 }
 
+/// "1 timer" or "3 timers", which the stop-all row shows as its subtitle.
 fn count_text(ctx: &Context, count: usize) -> String {
     if count == 1 {
         return tr(ctx, "launcher.one_timer", &[]);
@@ -177,6 +97,7 @@ fn count_text(ctx: &Context, count: usize) -> String {
     )
 }
 
+/// Shown when a filter matches no timer, so the list is never blank.
 fn empty_row(ctx: &Context) -> Value {
     json!({
         "id": "empty",
@@ -186,6 +107,8 @@ fn empty_row(ctx: &Context) -> Value {
     })
 }
 
+/// Shown for an empty query: there is nothing to list, so the row explains how
+/// to start a timer.
 fn start_hint_row(ctx: &Context) -> Value {
     json!({
         "id": "new",
@@ -196,7 +119,9 @@ fn start_hint_row(ctx: &Context) -> Value {
     })
 }
 
-fn start_row(ctx: &Context, query: &str) -> Value {
+/// The row that starts the timer the query describes, or the one that says the
+/// query is not a duration.
+pub(super) fn start_row(ctx: &Context, query: &str) -> Value {
     let Some((seconds, message)) = duration::split(query) else {
         return json!({
             "id": "invalid",
@@ -224,6 +149,8 @@ fn start_row(ctx: &Context, query: &str) -> Value {
     })
 }
 
+/// One timer's row for one verb, saying when the timer ends or, while paused,
+/// where it stopped.
 fn action_row(ctx: &Context, action: &Action<'_>, clock: &Clock) -> Value {
     let timer = action.timer;
     let remaining = timer.remaining_seconds(clock.now);
@@ -257,19 +184,29 @@ fn action_row(ctx: &Context, action: &Action<'_>, clock: &Clock) -> Value {
     })
 }
 
-fn tokens_into(timers: &[Timer], now: i64, tokens: &mut Vec<(u64, bool)>) {
+/// Records the values a row's time text is built from, so a redraw can tell
+/// whether anything on screen would change.
+///
+/// The flag marks a timer that still has more than a day to run, because the
+/// drawn text switches to days there.
+fn record_time_tokens(
+    timers: &[Timer],
+    now: i64,
+    tokens: &mut Vec<(u64, bool)>,
+) {
     tokens.clear();
     for timer in timers {
         let remaining = timer.remaining_ms(now);
-        let long =
-            remaining > duration::DAY.saturating_sub(1).saturating_mul(1_000);
+        let long = remaining > duration::WITHIN_A_DAY_MS;
         tokens.push((duration::approx_token_ms(remaining), long));
     }
 }
 
+/// The rows for one verb, reusing the cached rows while the timers, the state
+/// revision, and the two clock formats still match.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the context, action, filter, and row cache"
+    reason = "the context, query name, pause filter, and row cache"
 )]
 fn rows_for(
     ctx: &Context,
@@ -280,16 +217,20 @@ fn rows_for(
     let clock = Clock::read(ctx);
     let revision = timer::state_revision(ctx);
     let state = ctx.state.get("timers");
-    if let Some(rows) = cache
-        .as_mut()
-        .and_then(|entry| entry.hit(name, revision, state, &clock))
+    let key = QueryKey {
+        name,
+        clock: &clock,
+        revision,
+        state,
+    };
+    if let Some(rows) = cache.as_mut().and_then(|entry| entry.cached_rows(&key))
     {
         return rows;
     }
 
     let timers = timer::list(ctx);
     let mut tokens = Vec::with_capacity(timers.len());
-    tokens_into(&timers, clock.now, &mut tokens);
+    record_time_tokens(&timers, clock.now, &mut tokens);
     let rows: Vec<Value> = timers
         .iter()
         .filter(|timer| paused.is_none_or(|want| timer.paused == want))
@@ -303,8 +244,7 @@ fn rows_for(
         revision,
         state: state.cloned(),
         timers,
-        tokens,
-        scratch: Vec::new(),
+        redraw: Redraw::showing(tokens),
         time: clock.time,
         date: clock.date,
         rows: rows.clone(),
@@ -312,7 +252,13 @@ fn rows_for(
     rows
 }
 
-fn rows(ctx: &Context, text: &str, cache: &mut Option<RowCache>) -> Vec<Value> {
+/// The rows a query shows: the start hint for an empty query, one action row
+/// per timer for a verb, and the start row for anything else.
+pub(super) fn rows(
+    ctx: &Context,
+    text: &str,
+    cache: &mut Option<RowCache>,
+) -> Vec<Value> {
     let query = text.trim_ascii();
     match query {
         "" => vec![start_hint_row(ctx)],
@@ -336,38 +282,10 @@ fn rows(ctx: &Context, text: &str, cache: &mut Option<RowCache>) -> Vec<Value> {
     }
 }
 
-fn activate(ctx: &Context, id: &str) -> Vec<Op> {
-    if id == "new" || id == "empty" {
-        return Vec::new();
-    }
-    if id == "stop-all" {
-        return vec![timer::send(ctx, json!({ "action": "stop-all" }))];
-    }
-
-    let Some((action, rest)) = id.split_once(':') else {
-        return Vec::new();
-    };
-    match action {
-        "pause" | "resume" | "stop" => {
-            vec![timer::send(ctx, json!({ "action": action, "id": rest }))]
-        }
-        "start" => {
-            let Some((raw_seconds, message)) = rest.split_once(':') else {
-                return Vec::new();
-            };
-            let Ok(seconds) = raw_seconds.parse::<i64>() else {
-                return Vec::new();
-            };
-            let body = (!message.is_empty()).then_some(message);
-            vec![timer::start_command(ctx, seconds, body)]
-        }
-        _ => Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launcher::Launcher;
     use crate::test_context;
 
     #[test]
@@ -386,37 +304,6 @@ mod tests {
             test_context::context("query", json!({}), json!({}), json!({}));
         let row = start_row(&ctx, "nope");
         assert_eq!(row["id"], json!("invalid"));
-    }
-
-    #[test]
-    fn global_handler_only_answers_when_available() {
-        let mut ctx = test_context::context(
-            "query",
-            json!({ "always_available": true }),
-            json!({}),
-            json!({}),
-        );
-        ctx.payload = json!({ "text": "2h5m test" });
-        let ops = global(&ctx).expect("ops");
-        let Op::LauncherResults { rows, .. } = &ops[0] else {
-            panic!("expected launcher results");
-        };
-        assert_eq!(rows[0]["id"], json!("start:7500:test"));
-
-        ctx.config = json!({ "always_available": false });
-        let ops = global(&ctx).expect("ops");
-        let Op::LauncherResults { rows, .. } = &ops[0] else {
-            panic!("expected launcher results");
-        };
-        assert_eq!(rows.as_slice(), &[] as &[Value]);
-
-        ctx.config = json!({ "always_available": true });
-        ctx.payload = json!({ "text": "test" });
-        let ops = global(&ctx).expect("ops");
-        let Op::LauncherResults { rows, .. } = &ops[0] else {
-            panic!("expected launcher results");
-        };
-        assert_eq!(rows.as_slice(), &[] as &[Value]);
     }
 
     #[test]

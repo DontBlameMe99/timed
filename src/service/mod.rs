@@ -13,6 +13,7 @@
 //! notifies on the next start.
 
 mod commands;
+mod notify;
 mod store;
 
 use std::sync::Mutex;
@@ -137,9 +138,14 @@ fn expire(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) -> bool {
 }
 
 fn notify_finished(ctx: &Context, timer: &Timer, ops: &mut Vec<Op>) {
+    let title = tr(ctx, "notify.title", &[]);
+    let body = message_or_label(ctx, timer, "notify.body");
+    if notify::post(&title, &body) {
+        return;
+    }
     ops.push(Op::Notify {
-        title: tr(ctx, "notify.title", &[]),
-        body: message_or_label(ctx, timer, "notify.body"),
+        title,
+        body,
         options: None,
     });
 }

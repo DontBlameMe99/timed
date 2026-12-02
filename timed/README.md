@@ -132,8 +132,10 @@ restart and a reboot. Remaining time is computed from each stored end time. A
 paused timer stores its remaining time. A timer that ends while Noctalia is not
 running notifies when the shell starts again.
 
-Completion notifications use Noctalia's own notification, so they follow the
-notification timeout configured in the shell.
+Completion notifications stay on screen until they are dismissed, so a timer
+that ends while the screen is off is still there afterwards. They go through
+the `noctalia` command; without it the plugin posts a normal notification, and
+the shell dismisses that one on its own.
 
 The service sets its update interval to the next timer expiry, capped at once a
 day. A timer due in a year wakes the plugin once a day until it is close, and

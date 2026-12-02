@@ -19,7 +19,8 @@ change it; each one says what that file owns.
   clock and the formatted end times (`clock.rs`), the command channel the
   entries publish to the service (`commands.rs`).
 - `service/` — the loop that owns the list and the wake-ups (`mod.rs`), command
-  and IPC handling (`commands.rs`), load, normalize, and publish (`store.rs`).
+  and IPC handling (`commands.rs`), load, normalize, and publish (`store.rs`),
+  and the notification a finished timer posts (`notify.rs`).
 - `widget/` — the bar entry (`mod.rs`), the render cache (`memo.rs`), the tree
   and its ops (`render.rs`), when to wake again (`schedule.rs`), the ring
   picture and its file (`ring.rs`), config to label, badge, and tooltip

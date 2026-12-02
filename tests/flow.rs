@@ -5,6 +5,7 @@ use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Lines};
 use std::ops::Deref;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStdout, Command, Stdio};
 
@@ -44,10 +45,16 @@ impl Helper {
     fn start_with_dirs(data: &Path, spool: &Path) -> Self {
         fs::create_dir_all(data).expect("data dir");
         fs::create_dir_all(spool).expect("spool dir");
+        // A finished timer posts through the shell's CLI, so the helper gets a
+        // PATH of its own: the fallback toast is what these tests see, and a
+        // test that wants the CLI writes a stub into the same directory.
+        let bin = data.parent().expect("root").join("bin");
+        fs::create_dir_all(&bin).expect("bin dir");
         let mut child = Command::new(env!("CARGO_BIN_EXE_timed"))
             .arg("serve")
             .arg(data)
             .arg(spool)
+            .env("PATH", &bin)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -514,6 +521,64 @@ fn ipc_expires_finished_timers_first() {
         .collect::<Vec<_>>();
     assert!(messages.contains(&"timed: 0 timer(s)"), "{messages:?}");
     assert_eq!(timers(&ops), Some(json!([])));
+
+    drop(helper);
+}
+
+#[test]
+fn a_finished_timer_posts_a_toast_that_stays() {
+    let root = scratch("notify-persistent");
+    let mut helper = Helper::start(&root);
+
+    // Stands in for `noctalia`, recording the arguments the service passes.
+    let recorded = root.join("bin/recorded");
+    let stub = root.join("bin/noctalia");
+    fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            recorded.display()
+        ),
+    )
+    .expect("stub");
+    let mut mode = fs::metadata(&stub).expect("stub").permissions();
+    mode.set_mode(0o755);
+    fs::set_permissions(&stub, mode).expect("mode");
+    fs::write(
+        root.join("data/timers.json"),
+        json!({ "timers": [{
+            "id": "old",
+            "seconds": 300,
+            "label": "5m",
+            "message": "tea",
+            "paused": false,
+            "endsAt": NOW - 1_000
+        }] })
+        .to_string(),
+    )
+    .expect("seed");
+
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "load",
+        json!({ "source": "load" }),
+    );
+
+    assert!(ops.iter().any(|op| op["op"] == json!("log")
+        && op["message"] == json!("timed: finished old")));
+    assert!(
+        !ops.iter().any(|op| op["op"] == json!("notify")),
+        "posted the plain toast instead: {ops:?}"
+    );
+
+    let arguments = fs::read_to_string(&recorded).expect("recorded");
+    let lines: Vec<&str> = arguments.lines().collect();
+    assert_eq!(lines[0..2], ["msg", "notification-show"], "{lines:?}");
+    let payload: Value =
+        serde_json::from_str(lines[2]).expect("payload is json");
+    assert_eq!(payload["summary"], json!("Timed"));
+    assert_eq!(payload["body"], json!("tea"));
+    assert_eq!(payload["timeout_ms"], json!(0));
 
     drop(helper);
 }

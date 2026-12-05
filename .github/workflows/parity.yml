@@ -23,7 +23,7 @@ jobs:
     # A self-hosted runner with umbriel, noctalia, grim, and dbus-run-session.
     # The host is not in nixpkgs, so this job is opt-in. Remove the if when the
     # runner is available for every pull request.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch' || vars.PARITY == 'true'
     runs-on: [self-hosted, linux, noctalia-host]
     steps:
       - name: Checkout repository

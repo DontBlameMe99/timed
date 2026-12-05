@@ -1,0 +1,122 @@
+{
+  "plugin": "./timed",
+  "plugin_id": "dontblameme/timed",
+  "bar": {
+    "name": "default",
+    "start": [],
+    "center": [
+      "timed_indicator"
+    ],
+    "end": []
+  },
+  "settings": {
+    "show_text": true,
+    "show_count": true,
+    "show_progress": true,
+    "hide_when_idle": false,
+    "use_urgency_colors": true,
+    "safe_color": "tertiary",
+    "warning_color": "secondary",
+    "urgent_color": "error",
+    "idle_color": "primary"
+  },
+  "plugin_settings": {
+    "always_available": true
+  },
+  "files": {
+    "timers.json": "{\"timers\":[{\"id\":\"running\",\"seconds\":600,\"label\":\"10m\",\"message\":\"focus\",\"paused\":false,\"endsAt\":{{now+600000}}},{\"id\":\"paused\",\"seconds\":1800,\"label\":\"30m\",\"paused\":true,\"remainingMs\":900000}]}"
+  },
+  "settle_ms": 800,
+  "steps": [
+    {
+      "send": {
+        "entry": "service",
+        "event": "load",
+        "target": "all"
+      }
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 500
+    },
+    {
+      "shot": "multi"
+    },
+    {
+      "panel_open": "dontblameme/timed:panel"
+    },
+    {
+      "wait": 800
+    },
+    {
+      "shot": "multi-panel"
+    },
+    {
+      "panel_close": ""
+    },
+    {
+      "send": {
+        "entry": "service",
+        "event": "pause",
+        "target": "all",
+        "payload": "running"
+      }
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 500
+    },
+    {
+      "shot": "paused"
+    },
+    {
+      "send": {
+        "entry": "service",
+        "event": "resume",
+        "target": "all",
+        "payload": "running"
+      }
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      },
+      "wait": 500
+    },
+    {
+      "shot": "resumed"
+    },
+    {
+      "send": {
+        "entry": "service",
+        "event": "stop-all",
+        "target": "all"
+      }
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      },
+      "wait": 500
+    },
+    {
+      "shot": "empty"
+    }
+  ]
+}

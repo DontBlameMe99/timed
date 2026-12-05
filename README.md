@@ -76,6 +76,22 @@ lint, and dependency rules come from `~/projects/project_templates/rust`:
 The nightly-only keys in `.rustfmt.toml` are ignored, so stable and nightly
 produce the same file except for import grouping.
 
+## Parity
+
+`scenarios/timed.json` runs the emitted `timed/` plugin against the real
+Noctalia shell on a private headless Umbriel compositor. It starts a 5m timer,
+then captures the real bar, panel, and launcher with `grim`.
+
+```sh
+cargo install --git https://github.com/dontblameme99/noctalia-rs \
+  --branch feat/headless-plugin-harness noctalia-rs-harness
+cargo test --test parity -- --ignored --nocapture
+```
+
+The test is ignored by default because it needs `umbriel`, `noctalia`, `grim`,
+and `dbus-run-session` on `PATH`. The `Parity` workflow runs it on a self-hosted
+runner with those commands.
+
 ## Release
 
 Cut a release from a green `main` with one dispatch:

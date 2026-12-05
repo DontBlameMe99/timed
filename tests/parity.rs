@@ -10,7 +10,7 @@ use std::process::Command;
 #[test]
 #[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
 fn real_host_parity() {
-    let status = Command::new("noctalia-harness")
+    let ok = Command::new("noctalia-harness")
         .args([
             "parity",
             "scenarios/timed.json",
@@ -20,6 +20,6 @@ fn real_host_parity() {
             "target/parity/trace.json",
         ])
         .status()
-        .expect("run noctalia-harness");
-    assert!(status.success(), "parity run failed");
+        .is_ok_and(|status| status.success());
+    assert!(ok, "parity run failed");
 }

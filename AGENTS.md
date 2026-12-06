@@ -82,13 +82,17 @@ workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
 ## Parity
 
-Drive the real host with a scenario you write. `noctalia-harness init <plugin-dir>` writes a starter, `noctalia-harness schema` prints the step schema, and a scenario is a JSON list of steps: `send`, `wait`, `settle`, `shot`, `panel_open`, `panel_close`. Copy a file in `scenarios/` and edit it.
+Check `scenarios/` and `tests/parity.rs` first. Reuse the closest existing scenario and extend it if needed; do not add a duplicate. The committed set is a small shared suite, and every committed scenario is run by the remote parity job.
+
+For a one-off check, write a temporary scenario under `target/` and do not commit it. Add a committed scenario only for a distinct behavior, and add it to `tests/parity.rs`.
+
+A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`, `panel_close`. `noctalia-harness init <plugin-dir>` writes a starter and `noctalia-harness schema` prints the step schema. Run it with:
 
 ```sh
 noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
 ```
 
-The trace is the JSON result: every step's command, stdout, stderr, status, and shot path. `shot` steps are the only thing that writes PNGs, so omit them for behavior-only runs and add them for PR images. Each run starts a fresh private shell; add a step, run, and read the trace. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
+The trace is the JSON result. `shot` steps are the only thing that writes PNGs, so omit them for behavior-only runs and add them for PR images. Each run is a fresh private shell. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
 
 ## Release
 

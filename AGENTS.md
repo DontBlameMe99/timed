@@ -68,9 +68,10 @@ workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
 ## Parity
 
-Check `scenarios/` first. Reuse the closest existing scenario and extend it if needed; do not add a duplicate. The committed scenarios are this plugin's by-hand test fixtures.
-
-For a one-off check, write a temporary scenario under `target/` and do not commit it. Add a committed scenario only for a distinct behavior worth repeating or showing in a PR.
+Scenarios drive the real shell on a private headless compositor. Write one
+under `target/` for the behavior you are checking, run it, and delete it when
+done. A few committed scenarios cover the main paths; extend one of those
+instead of adding a file when it fits.
 
 A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`,
 `panel_close`, and `expect`. It declares its bounds, `timeout_ms` for the steps

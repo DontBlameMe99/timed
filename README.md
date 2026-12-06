@@ -1,6 +1,6 @@
 # Timed
 
-![Timed](timed/thumbnail.webp)
+![Timed](assets/timed-thumbnail.webp)
 
 A Noctalia plugin for countdown timers started from the bar or launcher.
 

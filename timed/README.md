@@ -4,8 +4,6 @@ Timed starts countdown timers from the Noctalia bar or launcher and posts a
 notification when each one finishes. The optional message says what the timer
 was for.
 
-![Starting a 1 minute 5 second timer from the launcher](screenshot.webp)
-
 ## Plugin
 
 | Field           | Value                                                                                                                |

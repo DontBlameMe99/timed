@@ -6,7 +6,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
 
 concurrency:
   group: screenshots-${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -32,6 +32,45 @@ jobs:
             --jq '.[].filename' > "$RUNNER_TEMP/changed-files.txt"
 
       - name: Check PR description
+        id: check
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 .github/scripts/check_pr_screenshots.py "$RUNNER_TEMP/changed-files.txt"
+
+      - name: Sync missing media comment
+        # Fork pull requests get a read-only token, so they only warn in the log.
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MISSING: ${{ steps.check.outputs.missing }}
+        run: |
+          body=$(cat <<'EOF'
+          ⚠️ No before/after showcase found ⚠️
+          There are no before/after images, GIFs or videos in this PR.
+          If there is any user-facing change, make sure to include these.
+
+          <!-- pr-screenshots -->
+          EOF
+          )
+          comment_ids=$(gh api --paginate \
+            "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.body | contains("<!-- pr-screenshots -->")) | .id')
+          comment_id=${comment_ids%%$'\n'*}
+          if [ "$MISSING" != "true" ]; then
+            if [ -n "$comment_id" ]; then
+              gh api --method DELETE \
+                "repos/${{ github.repository }}/issues/comments/${comment_id}"
+            fi
+            exit 0
+          fi
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH \
+              "repos/${{ github.repository }}/issues/comments/${comment_id}" \
+              -f body="$body" > /dev/null
+          else
+            gh api --method POST \
+              "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+              -f body="$body" > /dev/null
+          fi

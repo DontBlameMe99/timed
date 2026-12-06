@@ -36,8 +36,8 @@ jobs:
 
       - name: Install the harness
         run: |
-          cargo install --locked --git https://github.com/dontblameme99/noctalia-rs \
-            --branch feat/headless-plugin-harness noctalia-rs-harness
+          cargo install --locked --git https://github.com/lumi-nya/noctalia-rs \
+            --branch main noctalia-rs-harness
 
       - name: Run real-host parity
         run: cargo test --test parity -- --ignored --nocapture

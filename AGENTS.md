@@ -82,13 +82,13 @@ workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
 ## Parity
 
-To test behavior or produce PR screenshots, run the harness directly:
+Drive the real host with a scenario you write. `noctalia-harness init <plugin-dir>` writes a starter, `noctalia-harness schema` prints the step schema, and a scenario is a JSON list of steps: `send`, `wait`, `settle`, `shot`, `panel_open`, `panel_close`. Copy a file in `scenarios/` and edit it.
 
 ```sh
-noctalia-harness parity scenarios/<name>.json --out target/parity/<name> --trace target/parity/<name>.trace.json
+noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
 ```
 
-It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
+The trace is the JSON result: every step's command, stdout, stderr, status, and shot path. `shot` steps are the only thing that writes PNGs, so omit them for behavior-only runs and add them for PR images. Each run starts a fresh private shell; add a step, run, and read the trace. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
 
 ## Release
 

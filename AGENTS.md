@@ -1,137 +1,144 @@
 # Timed
 
-Noctalia plugin written in Rust with
-[noctalia-rs](https://github.com/lumi673/noctalia-rs). The plugin logic lives in
-`src/`. `timed/` is the directory Noctalia loads: generated entry stubs, the
-shared bridge, `plugin.toml`, translations, assets, and the static helper.
+Timed is a minimal timer plugin for Noctalia, written in Rust with
+[noctalia-rs](https://github.com/lumi673/noctalia-rs). It puts timers in the
+bar, the panel, and the launcher, and it should feel obvious to use.
 
-`noctalia.toml` is the manifest source. `timed/plugin.toml` and
-`catalog.toml` must match, so metadata and settings live in `noctalia.toml` and
-`catalog.toml`, and `timed/` is regenerated rather than edited.
+## Things Without Compromise
 
-## Source
+### Performance
 
-`src/` is one module per concern, and a module becomes a directory once it
-outgrows a screenful. Read the `//!` doc at the top of a module before you
-change it; each one says what that file owns.
+Lots of plugins have gotten bogged down with bad tech decisions and "slop". We
+have not, and we're proud of how light Timed is. A timer lives in the bar and
+runs all day, so it must cost almost nothing while it counts down. We regularly
+audit for performance regressions, often caused by redrawing a picture that did
+not change, waking the service more often than the text on screen changes, and
+slow rendering of rows or the panel. Make sure all changes are considerate of
+performance impact. The render caches, `redraw`, and the `schedule.rs` modules
+exist for this reason: do not bypass them.
 
-- `timer/` — the saved timer shape and its arithmetic (`mod.rs`), the shell
-  clock and the formatted end times (`clock.rs`), the command channel the
-  entries publish to the service (`commands.rs`).
-- `service/` — the loop that owns the list and the wake-ups (`mod.rs`), command
-  and IPC handling (`commands.rs`), load, normalize, and publish (`store.rs`),
-  and the notification a finished timer posts (`notify.rs`).
-- `widget/` — the bar entry (`mod.rs`), the render cache (`memo.rs`), the tree
-  and its ops (`render.rs`), when to wake again (`schedule.rs`), the ring
-  picture and its file (`ring.rs`), config to label, badge, and tooltip
-  (`label.rs`).
-- `panel/` — the panel entry and its render cache (`mod.rs`), rows and the
-  values they draw (`rows.rs`), the new-timer controls (`controls.rs`).
-- `launcher/` — the launcher and global entries (`mod.rs`), the rows and their
-  cache (`rows.rs`).
-- `duration/` — units and the public surface (`mod.rs`), parsing (`parse.rs`),
-  drawn text (`format.rs`), when that text next changes (`schedule.rs`).
-- `urgency.rs` — the urgency levels, the threshold rule, and the theme colors.
-- `redraw.rs` — what a render cache shares: the compare-and-swap that skips a
-  pass drawing the same picture, and the check that follows the published list.
-- `emit/` — the generated plugin tree, with the Luau snippets as real files
-  under `luau/`.
-- `i18n.rs`, `translations.rs`, `file.rs`, `math.rs`, `sync.rs` — the shared
-  small pieces.
+### Generated Output Is Never Edited
 
-Tests sit next to the code they exercise, and the three rules that used to be
-copied per entry now have one home each: the "longer than a day left" boundary
-is `duration::WITHIN_A_DAY_MS`, the urgency threshold is
-`urgency::next_threshold_change_ms`, and every cache's "would this draw the same
-picture" check goes through `redraw`. Change a rule there, not at a call site.
+`timed/` is the directory Noctalia loads, and `emit` owns all of it. Metadata
+and settings live in `noctalia.toml` and `catalog.toml`. Change the source and
+regenerate. A hand edit under `timed/` is a bug.
 
-`nix flake check` runs the build, clippy, test, and format checks in one go.
+## A Note from DontBlameMe
 
-The lint, format, and dependency rules are copied from
-`~/projects/project_templates/rust`. `src/` and `tests/` follow the strict
-workspace lints, including checked arithmetic and no panics outside tests.
-Format with stable rustfmt: the nightly-only keys in `.rustfmt.toml` are
-ignored.
+I like ambitious ideas, simple systems, and software that feels obvious. Do not
+preserve complexity just because it already exists. Do not introduce machinery
+because it looks architecturally impressive. Understand the real constraint,
+then fight for the smallest model that makes the correct behavior unsurprising.
 
-The plugin is GPL-3.0-or-later because the helper links noctalia-rs. Keep
-`catalog.toml` and the workspace license in sync.
+Channel both "measure twice, cut once" and "YAGNI". Fight scope creep. Try to
+honor the dev's intent in both a minimal and realistic fashion.
 
-Regenerate the plugin directory after changing `noctalia.toml`, `src/`, the
-translations, or the assets:
+The rest of this document is meant to help you navigate the codebase and make
+changes effectively. Think of these instructions less as "hard rules", more as
+"good defaults". The developer's preferences should be able to override anything
+here.
 
-```sh
-cargo run --release -- emit timed timed-helper
-```
+## A Small Glossary
 
-The committed `timed/timed-helper` is a static x86_64 build. The release
-workflow rebuilds it. Do not edit anything under `timed/` by hand.
+We need to be on the same page with terminology. When communicating, use this
+language:
 
-## Parity
+- **You** means the agent reading this file and changing Timed.
+- **We, us, and maintainers** mean DontBlameMe and the people building Timed.
+  These are who you are talking to now.
+- **User** means the person using Timed in their Noctalia shell.
+- **Noctalia** means the shell that loads the plugin and hosts its entries.
+- **Timer** means a saved countdown which the user created.
+- **Emit** means regenerating the `timed/` directory from the source.
+- **Scenario** means a JSON parity script which drives the real shell.
 
-Scenarios drive the real shell on a private headless compositor. Write one
-under `target/` for the behavior you are checking, run it, and delete it when
-done. A few committed scenarios cover the main paths.
+## Documentation
 
-A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`,
-`panel_close`, and `expect`. It declares its bounds, `timeout_ms` for the steps
-and `max_wait_ms` for their total waits, and at least one `expect`, which checks
-raw data: `run` reads a command's stdout, such as `noctalia msg status`, and
-`file` reads a plugin data file. `equals`, `contains`, or `json` compares it.
-The harness rejects a scenario without bounds or without an `expect` step.
-`noctalia-harness init <plugin-dir>` writes a starter and
-`noctalia-harness schema` prints the step schema. Run it with:
+Read the relevant files only when you need them:
+
+- `docs/*` - These hold only information that is not self-explanatory or
+  discoverable in the repository. `docs/noctalia-plugins.md` links the Noctalia
+  API pages and `noctalia.d.luau`.
+- The `//!` doc at the top of each module in `src/` - Says what that file owns.
+  Read it before you change the module.
+- The `noctalia_rs` crate (`Context`, `Op`, `ui`, `Setting`, `EntryConfig`) -
+  The host surface. Read it instead of guessing. The generated bridge is the
+  only Luau in the plugin directory, and `emit` owns it.
+
+### Rules
+
+`docs/` is for humans, not agent memory. Do not create or edit files there
+unless the task explicitly asks for it. You may suggest adding something to the
+docs if you see value and ask the user to approve.
+
+Never add:
+
+- Notes, summaries, or write-ups of work you did.
+- Changelogs, migration notes, or design-decision logs.
+- Benchmark results, measurements, or verification notes.
+- Anything describing how the code used to behave.
+
+If a fact matters, put it where it can't go stale:
+
+- Invariants and constraints: a code comment next to the code, or a test.
+- Why a change was made: the commit message or PR description.
+
+If a behavior change makes an existing doc line wrong, fix or delete that line
+in the same change. Never append a section about the change. Do not create new
+doc files.
+
+## Ground Rules
+
+- Prefer simple approaches and small changes.
+- `src/` is one module per concern, and a module becomes a directory once it
+  outgrows a screenful. Put new code with the module that owns the concern.
+  Tests sit next to the code they exercise.
+- `noctalia.toml` and `catalog.toml` are the source of metadata and settings.
+  `timed/plugin.toml` and `catalog.toml` must match. Keep the license in
+  `catalog.toml` and the workspace in sync.
+- Regenerate `timed/` after changing `noctalia.toml`, `src/`, the translations,
+  or the assets:
+
+  ```sh
+  cargo run --release -- emit timed timed-helper
+  ```
+
+  The host helper is fine for manifest or handler changes, because `emit` only
+  writes the manifest, stubs, bridge, translations, and assets.
+- When anything will become public, be it screenshots, GIFs in PRs, or other
+  sources of media, **always** use fabricated demo timers.
+
+## Verification
+
+Scenarios drive the real shell on a private headless compositor. Each run is a
+fresh private shell, so never use the user's running session to check your work.
+
+Write a scenario under `target/` for the behavior you are checking, run it, and
+delete it when done. A few committed scenarios cover the main paths.
 
 ```sh
 noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
 ```
 
-The trace is the JSON result. `shot` steps are the only thing that writes PNGs, so omit them for behavior-only runs and add them for PR images. Each run is a fresh private shell. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
+A scenario is JSON steps. `noctalia-harness init <plugin-dir>` writes a starter
+and `noctalia-harness schema` prints the step schema. The trace is the JSON
+result. `shot` steps are the only thing that writes PNGs, so omit them for
+behavior-only runs and add them for PR images.
 
-## Release
+The harness needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and
+`noctalia-harness` on `PATH`.
 
-`workflow_dispatch` on `.github/workflows/release.yml` is the only release
-path. It bumps `Cargo.toml` and `catalog.toml`, runs the checks, builds the
-static musl helper, regenerates `timed/` from the bumped source, commits both,
-tags, and publishes. `dry_run=true` stops before any push.
+## Pull Requests
 
-`timed/timed-helper` must always be the static build of the committed source.
-The workflow replaces it. A committed dynamically linked helper is a bug. The release also needs the `RELEASE_DEPLOY_KEY` secret.
+- Any pull request that changes code must show the result. When the change is
+  visible, embed two images in the PR description: a **Before** screenshot and
+  an **After** screenshot. Label both images so reviewers know which is which.
+- Treat every change to a source or workflow file as a code change. It needs at
+  least two embedded images in the PR description. Documentation-only PRs are
+  exempt.
+- Motion or timing needs a short video.
+- Upload PR evidence to GitHub. Never commit PR-only screenshots or assets.
 
-Regenerating `timed/` with the host helper is fine for manifest or handler
-changes, because `emit` only writes the manifest, stubs, bridge,
-translations, and assets:
+## Response Rules
 
-```sh
-cargo run --release -- emit timed timed-helper
-```
-
-A version bump or a release also needs the static helper. Build the musl target
-and copy that binary, as the workflow does:
-
-```sh
-python3 .github/scripts/bump-version.py patch
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C link-self-contained=yes" \
-  cargo build --release --target x86_64-unknown-linux-musl
-./target/x86_64-unknown-linux-musl/release/timed emit timed timed-helper
-cp target/x86_64-unknown-linux-musl/release/timed timed/timed-helper
-python3 .github/scripts/check-catalog.py
-```
-
-## API
-
-`docs/noctalia-plugins.md` links the API pages and `noctalia.d.luau`. In Rust,
-read the `noctalia_rs` crate (`Context`, `Op`, `ui`, `Setting`, `EntryConfig`)
-instead of guessing at the host surface. The generated bridge is the only Luau
-in the plugin directory, and `emit` owns it.
-
-## Python
-
-PyYAML is not installed. Read `catalog.toml` and `timed/plugin.toml` with
-`tomllib`. Do not parse YAML with Python.
-
-## Pull requests with code changes
-
-Any pull request that changes code must show the result. When the change is visible, embed two images in the PR description: a **Before** screenshot and an **After** screenshot. Label both images so reviewers know which is which.
-
-A source or workflow change needs at least two embedded images in the PR description. Documentation-only PRs are exempt.
+Never report a visual change as fixed without a screenshot of that exact state.

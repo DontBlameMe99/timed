@@ -80,6 +80,10 @@ cargo run --release -- emit timed timed-helper
 The committed `timed/timed-helper` is a static x86_64 build. The release
 workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
+## Parity
+
+Test with the real host harness: `cargo test --test parity -- --ignored --nocapture`. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`. Screenshots land in `target/parity/`.
+
 ## Release
 
 `workflow_dispatch` on `.github/workflows/release.yml` is the only release

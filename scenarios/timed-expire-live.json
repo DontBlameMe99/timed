@@ -1,0 +1,74 @@
+{
+  "plugin": "./timed",
+  "plugin_id": "dontblameme/timed",
+  "bar": {
+    "name": "default",
+    "start": [],
+    "center": [
+      "timed_indicator"
+    ],
+    "end": []
+  },
+  "settings": {
+    "show_text": true,
+    "show_count": true,
+    "show_progress": true,
+    "hide_when_idle": false,
+    "use_urgency_colors": true,
+    "safe_color": "tertiary",
+    "warning_color": "secondary",
+    "urgent_color": "error",
+    "idle_color": "primary"
+  },
+  "plugin_settings": {
+    "always_available": true
+  },
+  "files": {},
+  "settle_ms": 800,
+  "steps": [
+    {
+      "send": {
+        "entry": "service",
+        "event": "load",
+        "target": "all"
+      }
+    },
+    {
+      "send": {
+        "entry": "service",
+        "event": "start",
+        "target": "all",
+        "payload": "5s live"
+      }
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 500
+    },
+    {
+      "shot": "before"
+    },
+    {
+      "wait": 6500
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 800
+    },
+    {
+      "shot": "after"
+    }
+  ]
+}

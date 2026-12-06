@@ -1,0 +1,62 @@
+{
+  "plugin": "./timed",
+  "plugin_id": "dontblameme/timed",
+  "bar": {
+    "name": "default",
+    "start": [],
+    "center": [
+      "timed_indicator"
+    ],
+    "end": []
+  },
+  "settings": {
+    "show_text": true,
+    "show_count": true,
+    "show_progress": true,
+    "hide_when_idle": false,
+    "use_urgency_colors": true,
+    "safe_color": "tertiary",
+    "warning_color": "secondary",
+    "urgent_color": "error",
+    "idle_color": "primary"
+  },
+  "plugin_settings": {
+    "always_available": true
+  },
+  "files": {
+    "timers.json": "{\"timers\":[{\"id\":\"f1y3mo\",\"seconds\":39312000,\"label\":\"1y3mo\",\"message\":\"1y 3mo\",\"paused\":false,\"endsAt\":{{now+39312000000}}}]}"
+  },
+  "settle_ms": 800,
+  "steps": [
+    {
+      "send": {
+        "entry": "service",
+        "event": "load",
+        "target": "all"
+      }
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 1200
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 200
+    },
+    {
+      "shot": "bar"
+    }
+  ]
+}

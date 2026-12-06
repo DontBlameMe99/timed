@@ -30,7 +30,6 @@
   "files": {
     "timers.json": "{\"timers\":[{\"id\":\"expired\",\"seconds\":5,\"label\":\"5s\",\"message\":\"tea\",\"paused\":false,\"endsAt\":{{now-1000}}}]}"
   },
-  "settle_ms": 800,
   "steps": [
     {
       "send": {

@@ -30,7 +30,6 @@
   "files": {
     "timers.json": "{\"timers\":[{\"id\":\"running\",\"seconds\":600,\"label\":\"10m\",\"message\":\"focus\",\"paused\":false,\"endsAt\":{{now+600000}}},{\"id\":\"paused\",\"seconds\":1800,\"label\":\"30m\",\"paused\":true,\"remainingMs\":900000}]}"
   },
-  "settle_ms": 800,
   "steps": [
     {
       "send": {

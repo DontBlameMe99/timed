@@ -45,27 +45,13 @@ is `duration::WITHIN_A_DAY_MS`, the urgency threshold is
 `urgency::next_threshold_change_ms`, and every cache's "would this draw the same
 picture" check goes through `redraw`. Change a rule there, not at a call site.
 
-## Checks
-
-CI runs these:
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --release
-python3 .github/scripts/check-catalog.py
-cargo deny check
-cargo run --release -- emit "$TMP/plugin" timed-helper
-diff -r --exclude=timed-helper "$TMP/plugin" timed
-```
-
 `nix flake check` runs the build, clippy, test, and format checks in one go.
 
 The lint, format, and dependency rules are copied from
 `~/projects/project_templates/rust`. `src/` and `tests/` follow the strict
 workspace lints, including checked arithmetic and no panics outside tests.
 Format with stable rustfmt: the nightly-only keys in `.rustfmt.toml` are
-ignored, and CI uses stable.
+ignored.
 
 The plugin is GPL-3.0-or-later because the helper links noctalia-rs. Keep
 `catalog.toml` and the workspace license in sync.
@@ -82,11 +68,18 @@ workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
 ## Parity
 
-Check `scenarios/` and `tests/parity.rs` first. Reuse the closest existing scenario and extend it if needed; do not add a duplicate. The committed set is a small shared suite, and every committed scenario is run by the remote parity job.
+Check `scenarios/` first. Reuse the closest existing scenario and extend it if needed; do not add a duplicate. The committed scenarios are this plugin's by-hand test fixtures.
 
-For a one-off check, write a temporary scenario under `target/` and do not commit it. Add a committed scenario only for a distinct behavior, and add it to `tests/parity.rs`.
+For a one-off check, write a temporary scenario under `target/` and do not commit it. Add a committed scenario only for a distinct behavior worth repeating or showing in a PR.
 
-A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`, `panel_close`. `noctalia-harness init <plugin-dir>` writes a starter and `noctalia-harness schema` prints the step schema. Run it with:
+A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`,
+`panel_close`, and `expect`. It declares its bounds, `timeout_ms` for the steps
+and `max_wait_ms` for their total waits, and at least one `expect`, which checks
+raw data: `run` reads a command's stdout, such as `noctalia msg status`, and
+`file` reads a plugin data file. `equals`, `contains`, or `json` compares it.
+The harness rejects a scenario without bounds or without an `expect` step.
+`noctalia-harness init <plugin-dir>` writes a starter and
+`noctalia-harness schema` prints the step schema. Run it with:
 
 ```sh
 noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
@@ -102,8 +95,7 @@ static musl helper, regenerates `timed/` from the bumped source, commits both,
 tags, and publishes. `dry_run=true` stops before any push.
 
 `timed/timed-helper` must always be the static build of the committed source.
-The workflow replaces it, and CI fails when the committed file is dynamically
-linked. The release also needs the `RELEASE_DEPLOY_KEY` secret.
+The workflow replaces it. A committed dynamically linked helper is a bug. The release also needs the `RELEASE_DEPLOY_KEY` secret.
 
 Regenerating `timed/` with the host helper is fine for manifest or handler
 changes, because `emit` only writes the manifest, stubs, bridge,
@@ -142,4 +134,4 @@ PyYAML is not installed. Read `catalog.toml` and `timed/plugin.toml` with
 
 Any pull request that changes code must show the result. When the change is visible, embed two images in the PR description: a **Before** screenshot and an **After** screenshot. Label both images so reviewers know which is which.
 
-CI treats every change to a source or workflow file as a code change and fails the PR when the description has fewer than two embedded images. Documentation-only PRs are exempt.
+A source or workflow change needs at least two embedded images in the PR description. Documentation-only PRs are exempt.

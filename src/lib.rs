@@ -36,6 +36,12 @@ pub fn build_plugin() -> Plugin {
         plugin = plugin.tr(*key, *value);
     }
     plugin
+        .asset("README.md", include_bytes!("../assets/README.md"))
+        .asset("LICENSE", include_bytes!("../LICENSE"))
+        .asset(
+            "thumbnail.webp",
+            include_bytes!("../assets/timed-thumbnail.webp"),
+        )
 }
 
 #[must_use = "the exit code must be returned to the caller"]

@@ -76,7 +76,6 @@ lint, and dependency rules come from `~/projects/project_templates/rust`:
 The nightly-only keys in `.rustfmt.toml` are ignored, so stable and nightly
 produce the same file except for import grouping.
 
-
 ## Release
 
 Cut a release from a green `main` with one dispatch:

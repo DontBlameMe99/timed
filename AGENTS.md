@@ -82,7 +82,13 @@ workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
 ## Parity
 
-Test with the real host harness: `cargo test --test parity -- --ignored --nocapture`. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`. Screenshots land in `target/parity/`.
+To test behavior or produce PR screenshots, run the harness directly:
+
+```sh
+noctalia-harness parity scenarios/<name>.json --out target/parity/<name> --trace target/parity/<name>.trace.json
+```
+
+It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
 
 ## Release
 

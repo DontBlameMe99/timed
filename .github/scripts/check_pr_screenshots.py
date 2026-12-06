@@ -132,7 +132,10 @@ def media_links(body):
     links = []
     for match in URL.finditer(visible_lines(body)):
         url = match.group(0).rstrip(".,;:!?")
-        suffix = Path(urlparse(url).path).suffix.lower()
+        try:
+            suffix = Path(urlparse(url).path).suffix.lower()
+        except ValueError:
+            continue
         if ATTACHMENT_URL.match(url) or suffix in MEDIA_SUFFIXES:
             links.append(url)
     return links

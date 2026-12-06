@@ -58,7 +58,7 @@ jobs:
           )
           comment_ids=$(gh api --paginate \
             "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
-            --jq '.[] | select(.body | contains("<!-- pr-screenshots -->")) | .id')
+            --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- pr-screenshots -->"))) | .id')
           comment_id=${comment_ids%%$'\n'*}
           if [ "$MISSING" != "true" ]; then
             if [ -n "$comment_id" ]; then

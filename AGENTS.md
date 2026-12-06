@@ -70,8 +70,7 @@ workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
 Scenarios drive the real shell on a private headless compositor. Write one
 under `target/` for the behavior you are checking, run it, and delete it when
-done. A few committed scenarios cover the main paths; extend one of those
-instead of adding a file when it fits.
+done. A few committed scenarios cover the main paths.
 
 A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`,
 `panel_close`, and `expect`. It declares its bounds, `timeout_ms` for the steps

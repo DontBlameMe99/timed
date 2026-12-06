@@ -99,17 +99,32 @@ doc files.
 Scenarios drive the real shell on a private headless compositor. Each run is a
 fresh private shell, so never use the user's running session to check your work.
 
-Write a scenario under `target/` for the behavior you are checking, run it, and
-delete it when done. A few committed scenarios cover the main paths.
+### Predefined scenarios
+
+- `scenarios/timed.json` covers start, the bar, the panel, and the launcher.
+- `scenarios/timed-edge.json` covers pause, resume, and stop.
+- `scenarios/timed-expiry.json` covers a timer that ran out while the shell was
+  down.
+
+`cargo test --test parity -- --ignored` runs all three.
+
+### Custom scenarios
+
+When a predefined scenario does not match the behavior, or you want to double
+check it step by step, write your own under `target/` and run it the same way:
 
 ```sh
 noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
 ```
 
+Start small, add one step at a time, and read the trace between runs. It holds
+every command, its status, and the raw data each `expect` read. Delete the
+scenario when done.
+
 A scenario is JSON steps. `noctalia-harness init <plugin-dir>` writes a starter
-and `noctalia-harness schema` prints the step schema. The trace is the JSON
-result. `shot` steps are the only thing that writes PNGs, so omit them for
-behavior-only runs and add them for PR images.
+and `noctalia-harness schema` prints the step schema. `shot` steps are the only
+thing that writes PNGs, so omit them for behavior-only runs and add them for PR
+images.
 
 The harness needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and
 `noctalia-harness` on `PATH`.

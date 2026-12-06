@@ -134,8 +134,7 @@ def media_links(body):
         url = match.group(0).rstrip(".,;:!?")
         suffix = Path(urlparse(url).path).suffix.lower()
         if ATTACHMENT_URL.match(url) or suffix in MEDIA_SUFFIXES:
-            if url not in links:
-                links.append(url)
+            links.append(url)
     return links
 
 

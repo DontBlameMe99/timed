@@ -39,7 +39,9 @@ jobs:
 
       - name: Sync missing media comment
         # Fork pull requests get a read-only token, so they only warn in the log.
-        if: github.event.pull_request.head.repo.full_name == github.repository
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

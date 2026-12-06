@@ -1,6 +1,10 @@
 {
   "plugin": "./timed",
   "plugin_id": "dontblameme/timed",
+  "bounds": {
+    "timeout_ms": 30000,
+    "max_wait_ms": 15000
+  },
   "bar": {
     "name": "default",
     "start": [],
@@ -23,6 +27,7 @@
   "plugin_settings": {
     "always_available": true
   },
+  "files": {},
   "settle_ms": 800,
   "steps": [
     {
@@ -49,6 +54,20 @@
     },
     {
       "wait": 200
+    },
+    {
+      "expect": {
+        "file": "timers.json",
+        "json": {
+          "timers": [
+            {
+              "label": "5s",
+              "message": "tea",
+              "seconds": 5
+            }
+          ]
+        }
+      }
     },
     {
       "shot": "countdown-0"
@@ -104,6 +123,14 @@
     },
     {
       "shot": "countdown-4"
+    },
+    {
+      "expect": {
+        "run": "noctalia msg status",
+        "json": {
+          "barVisible": true
+        }
+      }
     }
   ]
 }

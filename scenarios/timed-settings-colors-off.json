@@ -1,6 +1,10 @@
 {
   "plugin": "./timed",
   "plugin_id": "dontblameme/timed",
+  "bounds": {
+    "timeout_ms": 30000,
+    "max_wait_ms": 15000
+  },
   "bar": {
     "name": "default",
     "start": [],
@@ -54,6 +58,20 @@
     },
     {
       "wait": 200
+    },
+    {
+      "expect": {
+        "file": "timers.json",
+        "json": {
+          "timers": [
+            {
+              "label": "5m",
+              "message": "50s left",
+              "seconds": 300
+            }
+          ]
+        }
+      }
     },
     {
       "shot": "colors-off"

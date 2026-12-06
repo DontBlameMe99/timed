@@ -1,6 +1,10 @@
 {
   "plugin": "./timed",
   "plugin_id": "dontblameme/timed",
+  "bounds": {
+    "timeout_ms": 30000,
+    "max_wait_ms": 15000
+  },
   "bar": {
     "name": "default",
     "start": [],
@@ -56,6 +60,36 @@
       "wait": 200
     },
     {
+      "expect": {
+        "file": "timers.json",
+        "json": {
+          "timers": [
+            {
+              "label": "59s"
+            },
+            {
+              "label": "1m5s"
+            },
+            {
+              "label": "1h5m"
+            },
+            {
+              "label": "1d3h"
+            },
+            {
+              "label": "1w3d"
+            },
+            {
+              "label": "1mo2w"
+            },
+            {
+              "label": "1y3mo"
+            }
+          ]
+        }
+      }
+    },
+    {
       "shot": "bar"
     },
     {
@@ -63,6 +97,15 @@
     },
     {
       "wait": 800
+    },
+    {
+      "expect": {
+        "run": "noctalia msg status",
+        "json": {
+          "panelOpen": true,
+          "activePanelId": "dontblameme/timed:panel"
+        }
+      }
     },
     {
       "shot": "panel"

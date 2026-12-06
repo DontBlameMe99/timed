@@ -1,6 +1,10 @@
 {
   "plugin": "./timed",
   "plugin_id": "dontblameme/timed",
+  "bounds": {
+    "timeout_ms": 30000,
+    "max_wait_ms": 15000
+  },
   "bar": {
     "name": "default",
     "start": [],
@@ -56,6 +60,20 @@
       "wait": 200
     },
     {
+      "expect": {
+        "file": "timers.json",
+        "json": {
+          "timers": [
+            {
+              "label": "10m",
+              "message": "focus",
+              "seconds": 600
+            }
+          ]
+        }
+      }
+    },
+    {
       "shot": "bar"
     },
     {
@@ -64,6 +82,15 @@
     },
     {
       "wait": 800
+    },
+    {
+      "expect": {
+        "run": "noctalia msg status",
+        "json": {
+          "panelOpen": true,
+          "activePanelId": "launcher"
+        }
+      }
     },
     {
       "shot": "launcher-global"

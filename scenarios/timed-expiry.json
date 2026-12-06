@@ -1,0 +1,63 @@
+{
+  "plugin": "./timed",
+  "plugin_id": "dontblameme/timed",
+  "bounds": {
+    "timeout_ms": 30000,
+    "max_wait_ms": 15000
+  },
+  "bar": {
+    "name": "default",
+    "start": [],
+    "center": [
+      "timed_indicator"
+    ],
+    "end": []
+  },
+  "settings": {
+    "show_text": true,
+    "show_count": true,
+    "show_progress": true,
+    "hide_when_idle": false,
+    "use_urgency_colors": true,
+    "safe_color": "tertiary",
+    "warning_color": "secondary",
+    "urgent_color": "error",
+    "idle_color": "primary"
+  },
+  "plugin_settings": {
+    "always_available": true
+  },
+  "files": {
+    "timers.json": "{\"timers\":[{\"id\":\"expired\",\"seconds\":5,\"label\":\"5s\",\"message\":\"tea\",\"paused\":false,\"endsAt\":{{now-1000}}}]}"
+  },
+  "steps": [
+    {
+      "send": {
+        "entry": "service",
+        "event": "load",
+        "target": "all"
+      }
+    },
+    {
+      "send": {
+        "entry": "timed_indicator",
+        "event": "render",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 1200
+    },
+    {
+      "expect": {
+        "file": "timers.json",
+        "json": {
+          "timers": []
+        }
+      }
+    },
+    {
+      "shot": "expiry"
+    }
+  ]
+}

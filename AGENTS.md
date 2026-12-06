@@ -45,27 +45,13 @@ is `duration::WITHIN_A_DAY_MS`, the urgency threshold is
 `urgency::next_threshold_change_ms`, and every cache's "would this draw the same
 picture" check goes through `redraw`. Change a rule there, not at a call site.
 
-## Checks
-
-CI runs these:
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --release
-python3 .github/scripts/check-catalog.py
-cargo deny check
-cargo run --release -- emit "$TMP/plugin" timed-helper
-diff -r --exclude=timed-helper "$TMP/plugin" timed
-```
-
 `nix flake check` runs the build, clippy, test, and format checks in one go.
 
 The lint, format, and dependency rules are copied from
 `~/projects/project_templates/rust`. `src/` and `tests/` follow the strict
 workspace lints, including checked arithmetic and no panics outside tests.
 Format with stable rustfmt: the nightly-only keys in `.rustfmt.toml` are
-ignored, and CI uses stable.
+ignored.
 
 The plugin is GPL-3.0-or-later because the helper links noctalia-rs. Keep
 `catalog.toml` and the workspace license in sync.
@@ -80,6 +66,27 @@ cargo run --release -- emit timed timed-helper
 The committed `timed/timed-helper` is a static x86_64 build. The release
 workflow rebuilds it. Do not edit anything under `timed/` by hand.
 
+## Parity
+
+Scenarios drive the real shell on a private headless compositor. Write one
+under `target/` for the behavior you are checking, run it, and delete it when
+done. A few committed scenarios cover the main paths.
+
+A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`,
+`panel_close`, and `expect`. It declares its bounds, `timeout_ms` for the steps
+and `max_wait_ms` for their total waits, and at least one `expect`, which checks
+raw data: `run` reads a command's stdout, such as `noctalia msg status`, and
+`file` reads a plugin data file. `equals`, `contains`, or `json` compares it.
+The harness rejects a scenario without bounds or without an `expect` step.
+`noctalia-harness init <plugin-dir>` writes a starter and
+`noctalia-harness schema` prints the step schema. Run it with:
+
+```sh
+noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
+```
+
+The trace is the JSON result. `shot` steps are the only thing that writes PNGs, so omit them for behavior-only runs and add them for PR images. Each run is a fresh private shell. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
+
 ## Release
 
 `workflow_dispatch` on `.github/workflows/release.yml` is the only release
@@ -88,8 +95,7 @@ static musl helper, regenerates `timed/` from the bumped source, commits both,
 tags, and publishes. `dry_run=true` stops before any push.
 
 `timed/timed-helper` must always be the static build of the committed source.
-The workflow replaces it, and CI fails when the committed file is dynamically
-linked. The release also needs the `RELEASE_DEPLOY_KEY` secret.
+The workflow replaces it. A committed dynamically linked helper is a bug. The release also needs the `RELEASE_DEPLOY_KEY` secret.
 
 Regenerating `timed/` with the host helper is fine for manifest or handler
 changes, because `emit` only writes the manifest, stubs, bridge,
@@ -128,4 +134,4 @@ PyYAML is not installed. Read `catalog.toml` and `timed/plugin.toml` with
 
 Any pull request that changes code must show the result. When the change is visible, embed two images in the PR description: a **Before** screenshot and an **After** screenshot. Label both images so reviewers know which is which.
 
-CI treats every change to a source or workflow file as a code change and fails the PR when the description has fewer than two embedded images. Documentation-only PRs are exempt.
+A source or workflow change needs at least two embedded images in the PR description. Documentation-only PRs are exempt.

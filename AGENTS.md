@@ -59,11 +59,6 @@ Read the relevant files only when you need them:
 - `docs/*` - These hold only information that is not self-explanatory or
   discoverable in the repository. `docs/noctalia-plugins.md` links the Noctalia
   API pages and `noctalia.d.luau`.
-- The `//!` doc at the top of each module in `src/` - Says what that file owns.
-  Read it before you change the module.
-- The `noctalia_rs` crate (`Context`, `Op`, `ui`, `Setting`, `EntryConfig`) -
-  The host surface. Read it instead of guessing. The generated bridge is the
-  only Luau in the plugin directory, and `emit` owns it.
 
 ### Rules
 
@@ -96,15 +91,6 @@ doc files.
 - `noctalia.toml` and `catalog.toml` are the source of metadata and settings.
   `timed/plugin.toml` and `catalog.toml` must match. Keep the license in
   `catalog.toml` and the workspace in sync.
-- Regenerate `timed/` after changing `noctalia.toml`, `src/`, the translations,
-  or the assets:
-
-  ```sh
-  cargo run --release -- emit timed timed-helper
-  ```
-
-  The host helper is fine for manifest or handler changes, because `emit` only
-  writes the manifest, stubs, bridge, translations, and assets.
 - When anything will become public, be it screenshots, GIFs in PRs, or other
   sources of media, **always** use fabricated demo timers.
 
@@ -133,9 +119,6 @@ The harness needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and
 - Any pull request that changes code must show the result. When the change is
   visible, embed two images in the PR description: a **Before** screenshot and
   an **After** screenshot. Label both images so reviewers know which is which.
-- Treat every change to a source or workflow file as a code change. It needs at
-  least two embedded images in the PR description. Documentation-only PRs are
-  exempt.
 - Motion or timing needs a short video.
 - Upload PR evidence to GitHub. Never commit PR-only screenshots or assets.
 

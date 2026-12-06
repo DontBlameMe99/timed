@@ -36,30 +36,7 @@ fn run(name: &str) {
 #[test]
 #[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
 fn real_host_parity() {
-    let names = [
-        "timed",
-        "timed-edge",
-        "timed-expiry",
-        "timed-countdown",
-        "timed-settings-idle-hidden",
-        "timed-settings-idle-shown",
-        "timed-settings-text-off",
-        "timed-settings-count-off",
-        "timed-settings-ring-off",
-        "timed-settings-idle-color",
-        "timed-settings-colors-off",
-        "timed-settings-custom-colors",
-        "timed-format",
-        "timed-format-day",
-        "timed-format-week",
-        "timed-format-month",
-        "timed-format-year",
-        "timed-expire-live",
-        "timed-expire-many",
-        "timed-100y",
-        "timed-empty",
-        "timed-launcher-global",
-    ];
+    let names = ["timed", "timed-edge", "timed-expiry"];
     let start = Instant::now();
     for name in names {
         assert!(

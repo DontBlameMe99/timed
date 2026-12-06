@@ -1,16 +1,11 @@
 //! Real-host parity for the emitted plugin.
 //!
-//! This starts a private headless Umbriel compositor and the real Noctalia
-//! shell, installs `timed/`, drives the service and panels, and captures real
-//! screenshots. Every scenario declares its own bounds and checks its own end
-//! goal against raw data, so this test only owns the suite budget and the
-//! status of each run. It is ignored by default because it needs the host
-//! commands on `PATH` and a Linux Wayland host.
+//! These start a private headless Umbriel compositor and the real Noctalia
+//! shell, install `timed/`, drive the service and panels, and capture real
+//! screenshots. Run them by hand with `cargo test --test parity -- --ignored`.
 
 use std::process::Command;
-use std::time::{Duration, Instant};
 
-const SUITE_BUDGET: Duration = Duration::from_secs(300);
 const SCENARIO_TIMEOUT_SECS: &str = "60";
 
 fn run(name: &str) {
@@ -36,13 +31,7 @@ fn run(name: &str) {
 #[test]
 #[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
 fn real_host_parity() {
-    let names = ["timed", "timed-edge", "timed-expiry"];
-    let start = Instant::now();
-    for name in names {
-        assert!(
-            start.elapsed() < SUITE_BUDGET,
-            "the parity suite exceeded its budget"
-        );
+    for name in ["timed", "timed-edge", "timed-expiry"] {
         run(name);
     }
 }

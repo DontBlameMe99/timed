@@ -16,7 +16,7 @@ was for.
 
 The plugin requires a Noctalia release with plugin API 48 or newer, and an
 x86_64 Linux system. The plugin logic runs in a small prebuilt helper binary
-next to `plugin.toml`, so it does not load a Luau entry script of its own.
+next to `plugin.toml`. The generated Luau entries only forward to it.
 
 ## Bar widget
 
@@ -114,4 +114,5 @@ noctalia msg plugin dontblameme/timed:service all stop-all
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See the
+[LICENSE](https://github.com/DontBlameMe99/timed/blob/main/LICENSE).

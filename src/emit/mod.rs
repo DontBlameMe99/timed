@@ -84,19 +84,20 @@ fn failure(message: &str) -> ExitCode {
 
 fn emit(dir: &Path, helper: &str) -> io::Result<()> {
     let plugin = build_plugin();
+    check_the_widget_entry(&plugin)?;
     plugin.emit(dir, helper)?;
 
     rewrite_file(&dir.join("lib/bridge.luau"), prune_bridge)?;
     rewrite_file(&dir.join("panel.luau"), prune_panel)?;
-    check_the_widget_entry(dir, &plugin)?;
 
     Ok(())
 }
 
-/// The bridge snaps the bar fields only for the widget entry, and it names that
-/// entry by hand. A manifest rename that misses the bridge silently drops them,
-/// so `emit` refuses to write a bridge that disagrees with the manifest.
-fn check_the_widget_entry(dir: &Path, plugin: &Plugin) -> io::Result<()> {
+/// Both bridge partials branch on the widget's own entry id, and both are
+/// written by hand. A manifest rename that misses one silently drops the bar
+/// fields, or the widget's colors and font, so `emit` refuses to start on a
+/// disagreement.
+fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
     let Some(widget) = plugin
         .entries
         .iter()
@@ -105,11 +106,19 @@ fn check_the_widget_entry(dir: &Path, plugin: &Plugin) -> io::Result<()> {
         return Err(io::Error::other("the plugin has no widget entry"));
     };
     let id = widget.id.as_ref();
-    let bridge = fs::read_to_string(dir.join("lib/bridge.luau"))?;
-    if !bridge.contains(&format!("M.entry == \"{id}\"")) {
-        return Err(io::Error::other(format!(
-            "the bridge does not name the widget entry {id}"
-        )));
+    for (partial, source, branch) in [
+        ("snapshot.lua", SNAPSHOT, format!("if M.entry == \"{id}\"")),
+        (
+            "entry_snapshot.lua",
+            ENTRY_SNAPSHOT,
+            format!("if entry == \"{id}\""),
+        ),
+    ] {
+        if !source.contains(&branch) {
+            return Err(io::Error::other(format!(
+                "{partial} does not branch on the widget entry {id}"
+            )));
+        }
     }
     Ok(())
 }

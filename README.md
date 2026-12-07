@@ -18,6 +18,4 @@ See [timed/README.md](timed/README.md) for usage and duration formats.
 
 ## License
 
-GPL-3.0-or-later. The static helper links
-[noctalia-rs](https://github.com/lumi673/noctalia-rs), which is also
-GPL-3.0-or-later, so the plugin cannot ship under a more permissive license.
+GPL-3.0-or-later. See [LICENSE](LICENSE).

@@ -114,4 +114,5 @@ noctalia msg plugin dontblameme/timed:service all stop-all
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See the
+[LICENSE](https://github.com/DontBlameMe99/timed/blob/main/LICENSE).

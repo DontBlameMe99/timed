@@ -96,6 +96,10 @@ doc files.
 
 ## Verification
 
+The dev shell provides `noctalia-harness`, built from the pinned `noctalia-rs`
+input in `flake.nix`. `nix build .#harness` builds the same binary at
+`./result/bin/noctalia-harness`.
+
 Scenarios drive the real shell on a private headless compositor. Each run is a
 fresh private shell, so never use the user's running session to check your work.
 
@@ -126,8 +130,8 @@ and `noctalia-harness schema` prints the step schema. `shot` steps are the only
 thing that writes PNGs, so omit them for behavior-only runs and add them for PR
 images.
 
-The harness needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and
-`noctalia-harness` on `PATH`.
+The harness needs `umbriel`, `noctalia` 5.6 or newer, `grim`, and
+`dbus-run-session` on `PATH`.
 
 ## Pull Requests
 

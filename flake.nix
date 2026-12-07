@@ -10,6 +10,11 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    noctalia-rs = {
+      url = "github:lumi673/noctalia-rs";
+      flake = false;
+    };
   };
 
   outputs = {
@@ -19,7 +24,7 @@
     flake-utils,
     rust-overlay,
     ...
-  }:
+  } @ inputs:
     flake-utils.lib.eachDefaultSystem (
       system: let
         pkgs = import nixpkgs {
@@ -79,9 +84,19 @@
             '';
           }
         );
+
+        harness = craneLib.buildPackage {
+          pname = "noctalia-harness";
+          src = inputs.noctalia-rs + "/harness";
+          doCheck = false;
+          strictDeps = true;
+        };
       in {
         formatter = pkgs.alejandra;
-        packages.default = plugin;
+        packages = {
+          default = plugin;
+          inherit harness;
+        };
 
         checks = {
           build = plugin;
@@ -118,6 +133,7 @@
             cargo-deny
             cargo-nextest
             cargo-tarpaulin
+            harness
           ];
 
           RUST_BACKTRACE = "1";

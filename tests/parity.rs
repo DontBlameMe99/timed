@@ -29,7 +29,7 @@ fn run(name: &str) {
 }
 
 #[test]
-#[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
+#[ignore = "needs umbriel, noctalia 5.6+, grim, and dbus-run-session"]
 fn real_host_parity() {
     for name in ["timed", "timed-edge", "timed-expiry"] {
         run(name);

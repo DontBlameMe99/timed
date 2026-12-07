@@ -1,4 +1,4 @@
-  if entry == "timed_indicator" then
+  if entry == "timed" then
     SETTING_PATHS = { "shell.font_family" }
   elseif entry == "panel" or entry == "launcher" then
     SETTING_PATHS = { "shell.time_format", "shell.date_format" }

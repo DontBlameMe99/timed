@@ -66,6 +66,11 @@ jobs:
           cargo run --release -- emit "$RUNNER_TEMP/plugin" timed-helper
           diff -r --exclude=timed-helper "$RUNNER_TEMP/plugin" timed
 
+      - name: Check the committed helper matches the manifest
+        run: |
+          timed/timed-helper emit "$RUNNER_TEMP/from-helper" timed-helper
+          diff -r --exclude=timed-helper "$RUNNER_TEMP/from-helper" timed
+
       - name: Check the committed helper
         run: .github/scripts/check-static.sh timed/timed-helper
 

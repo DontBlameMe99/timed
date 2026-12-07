@@ -15,6 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::build_plugin;
+use noctalia_rs::{EntryKind, Plugin};
 
 /// Color roles noctalia-rs retired. The plugin validator reads every `.luau`
 /// file, so a role that survives here fails the check instead of a render.
@@ -82,11 +83,47 @@ fn failure(message: &str) -> ExitCode {
 }
 
 fn emit(dir: &Path, helper: &str) -> io::Result<()> {
-    build_plugin().emit(dir, helper)?;
+    let plugin = build_plugin();
+    check_the_widget_entry(&plugin)?;
+    plugin.emit(dir, helper)?;
 
     rewrite_file(&dir.join("lib/bridge.luau"), prune_bridge)?;
     rewrite_file(&dir.join("panel.luau"), prune_panel)?;
 
+    Ok(())
+}
+
+/// Both bridge partials branch on the widget's own entry id, and both are
+/// written by hand. A manifest rename that misses one silently drops the bar
+/// fields, or the widget's colors and font, so `emit` refuses to start on a
+/// disagreement.
+fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
+    let Some(widget) = plugin
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, EntryKind::Widget))
+    else {
+        return Err(io::Error::other("the plugin has no widget entry"));
+    };
+    let id = widget.id.as_ref();
+    for (partial, source, branch) in [
+        (
+            "src/emit/luau/snapshot.lua",
+            SNAPSHOT,
+            format!("if M.entry == \"{id}\""),
+        ),
+        (
+            "src/emit/luau/entry_snapshot.lua",
+            ENTRY_SNAPSHOT,
+            format!("if entry == \"{id}\""),
+        ),
+    ] {
+        if !source.contains(&branch) {
+            return Err(io::Error::other(format!(
+                "{partial} does not branch on the widget entry {id}"
+            )));
+        }
+    }
     Ok(())
 }
 

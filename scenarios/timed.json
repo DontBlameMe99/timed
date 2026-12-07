@@ -9,7 +9,7 @@
     "name": "default",
     "start": [],
     "center": [
-      "timed_indicator"
+      "timed"
     ],
     "end": []
   },
@@ -46,7 +46,7 @@
     },
     {
       "send": {
-        "entry": "timed_indicator",
+        "entry": "timed",
         "event": "render",
         "target": "all"
       }

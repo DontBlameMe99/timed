@@ -157,7 +157,7 @@ local function snapshot(event)
     setting = {},
     colors = {},
   }
-  if M.entry == "timed_indicator" then
+  if M.entry == "timed" then
     fixed.bar = {
       vertical = invoke(barWidget, "isVertical"),
       output_name = invoke(barWidget, "outputName"),
@@ -398,7 +398,7 @@ end
 
 function M.setup(entry, configKeys)
   M.entry = entry
-  if entry == "timed_indicator" then
+  if entry == "timed" then
     SETTING_PATHS = { "shell.font_family" }
   elseif entry == "panel" or entry == "launcher" then
     SETTING_PATHS = { "shell.time_format", "shell.date_format" }

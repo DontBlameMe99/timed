@@ -107,9 +107,13 @@ fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
     };
     let id = widget.id.as_ref();
     for (partial, source, branch) in [
-        ("snapshot.lua", SNAPSHOT, format!("if M.entry == \"{id}\"")),
         (
-            "entry_snapshot.lua",
+            "src/emit/luau/snapshot.lua",
+            SNAPSHOT,
+            format!("if M.entry == \"{id}\""),
+        ),
+        (
+            "src/emit/luau/entry_snapshot.lua",
             ENTRY_SNAPSHOT,
             format!("if entry == \"{id}\""),
         ),

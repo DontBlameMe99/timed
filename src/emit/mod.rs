@@ -15,6 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::build_plugin;
+use noctalia_rs::{EntryKind, Plugin};
 
 /// Color roles noctalia-rs retired. The plugin validator reads every `.luau`
 /// file, so a role that survives here fails the check instead of a render.
@@ -82,11 +83,34 @@ fn failure(message: &str) -> ExitCode {
 }
 
 fn emit(dir: &Path, helper: &str) -> io::Result<()> {
-    build_plugin().emit(dir, helper)?;
+    let plugin = build_plugin();
+    plugin.emit(dir, helper)?;
 
     rewrite_file(&dir.join("lib/bridge.luau"), prune_bridge)?;
     rewrite_file(&dir.join("panel.luau"), prune_panel)?;
+    check_the_widget_entry(dir, &plugin)?;
 
+    Ok(())
+}
+
+/// The bridge snaps the bar fields only for the widget entry, and it names that
+/// entry by hand. A manifest rename that misses the bridge silently drops them,
+/// so `emit` refuses to write a bridge that disagrees with the manifest.
+fn check_the_widget_entry(dir: &Path, plugin: &Plugin) -> io::Result<()> {
+    let Some(widget) = plugin
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, EntryKind::Widget))
+    else {
+        return Err(io::Error::other("the plugin has no widget entry"));
+    };
+    let id = widget.id.as_ref();
+    let bridge = fs::read_to_string(dir.join("lib/bridge.luau"))?;
+    if !bridge.contains(&format!("M.entry == \"{id}\"")) {
+        return Err(io::Error::other(format!(
+            "the bridge does not name the widget entry {id}"
+        )));
+    }
     Ok(())
 }
 

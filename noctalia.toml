@@ -37,7 +37,7 @@ glyph = "clock"
 include_in_global_search = true
 
 [[widget]]
-id = "timed_indicator"
+id = "timed"
 entry = "bar.luau"
 handler = "widget"
 

@@ -152,7 +152,7 @@ impl Drop for Helper {
 }
 
 fn config(entry: &str) -> Value {
-    if entry == "timed_indicator" {
+    if entry == "timed" {
         return json!({
             "show_text": true,
             "show_count": true,
@@ -589,7 +589,7 @@ fn widget_renders_the_published_list() {
     let mut helper = Helper::start(&root);
 
     let ops = helper.state(fixture(), json!(null)).call(
-        "timed_indicator",
+        "timed",
         "render",
         json!({ "source": "load" }),
     );
@@ -638,7 +638,7 @@ fn ring_files_do_not_collide_between_bar_processes() {
         .map(|helper| {
             helper.host["bar"]["output_name"] = Value::Null;
             let ops = helper.state(list.clone(), json!(null)).call(
-                "timed_indicator",
+                "timed",
                 "render",
                 json!({ "source": "load" }),
             );
@@ -676,7 +676,7 @@ fn widget_shows_minutes_in_bar_tooltip_and_panel() {
     });
 
     let ops = helper.state(state.clone(), json!(null)).call(
-        "timed_indicator",
+        "timed",
         "render",
         json!({ "source": "load" }),
     );
@@ -893,7 +893,7 @@ fn clean_exit_removes_the_ring() {
         "endsAt": NOW + 600_000
     }] });
     let ops = helper.state(list.clone(), json!(null)).call(
-        "timed_indicator",
+        "timed",
         "render",
         json!({ "source": "load" }),
     );
@@ -906,7 +906,7 @@ fn clean_exit_removes_the_ring() {
     assert!(Path::new(&image).exists());
 
     helper.state(list, json!(null)).call(
-        "timed_indicator",
+        "timed",
         "exit",
         json!({ "signal": 15, "reason": "quit" }),
     );

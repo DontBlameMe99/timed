@@ -9,7 +9,7 @@ was for.
 | Field           | Value                                                                                                                |
 | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | ID              | `dontblameme/timed`                                                                                                  |
-| Entries         | Bar widget: `timed_indicator`; launcher providers: `launcher`, `launcher_global`; panel: `panel`; service: `service` |
+| Entries         | Bar widget: `timed`; launcher providers: `launcher`, `launcher_global`; panel: `panel`; service: `service`           |
 | Launcher Prefix | `/timer`, `/always` (global search when enabled)                                                                     |
 
 ## Requirements
@@ -20,7 +20,7 @@ next to `plugin.toml`. The generated Luau entries only forward to it.
 
 ## Bar widget
 
-Add the `dontblameme/timed:timed_indicator` widget to a bar. It shows the timer
+Add the `dontblameme/timed:timed` widget to a bar. It shows the timer
 count inside a progress ring for the nearest timer, plus the remaining time.
 Hover it to list every timer with its message and remaining time. Left-click it
 to open the timer panel. Right-click it to pause or resume the nearest timer.

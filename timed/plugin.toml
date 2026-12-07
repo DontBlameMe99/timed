@@ -22,7 +22,7 @@ id = "service"
 entry = "service.luau"
 
 [[widget]]
-id = "timed_indicator"
+id = "timed"
 entry = "bar.luau"
 
   [[widget.setting]]

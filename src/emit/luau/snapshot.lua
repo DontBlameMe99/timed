@@ -3,7 +3,7 @@ local function snapshot(event)
     setting = {},
     colors = {},
   }
-  if M.entry == "timed_indicator" then
+  if M.entry == "timed" then
     fixed.bar = {
       vertical = invoke(barWidget, "isVertical"),
       output_name = invoke(barWidget, "outputName"),

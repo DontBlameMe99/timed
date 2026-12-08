@@ -15,9 +15,10 @@ use super::Service;
 /// What an action did: whether it changed the list, and the line the service
 /// logs when it did.
 ///
-/// Every action returns one of these instead of pushing into the op sink, so
-/// the caller appends the line itself, after the ops it already queued, and one
-/// [`Change::record`] call says whether the list changed.
+/// An action returns its log line instead of pushing it, so the caller appends
+/// the line after the ops it already queued, and one [`Change::record`] call
+/// says whether the list changed. The start refused by the cap is the one
+/// action that also writes to the sink, because its notification is an op.
 struct Change {
     changed: bool,
     log: Option<Op>,

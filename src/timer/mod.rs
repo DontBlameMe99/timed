@@ -33,7 +33,8 @@ pub const COLORS_KEY: &str = "timed.colors";
 ///
 /// The shell drops any bridge line over 64 KiB. The panel's tree is the
 /// biggest line the plugin writes, about a kilobyte per row, so fifty rows
-/// keep it under the limit.
+/// with ordinary labels and messages fit. A long message can still grow a row
+/// past the line, and message length is the remaining unbounded input.
 pub const MAX_TIMERS: usize = 50;
 
 pub const FILE_NAME: &str = "timers.json";

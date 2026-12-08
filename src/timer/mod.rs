@@ -29,6 +29,13 @@ pub const COMMAND_KEY: &str = "timed.command";
 pub const LAST_COMMAND_KEY: &str = "timed.lastCommand";
 pub const COLORS_KEY: &str = "timed.colors";
 
+/// The most timers that may run at once.
+///
+/// The shell drops any bridge line over 64 KiB. The panel's tree is the
+/// biggest line the plugin writes, about a kilobyte per row, so fifty rows
+/// keep it under the limit.
+pub const MAX_TIMERS: usize = 50;
+
 pub const FILE_NAME: &str = "timers.json";
 
 #[derive(Clone, Debug, Default, PartialEq, Hash, Serialize, Deserialize)]

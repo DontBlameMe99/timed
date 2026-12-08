@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::duration;
 use crate::math::quotient;
-use crate::timer::{LAST_COMMAND_KEY, Timer};
+use crate::timer::{LAST_COMMAND_KEY, MAX_TIMERS, Timer};
 
 use super::Service;
 
@@ -147,6 +147,12 @@ fn start_timer(
 ) -> Change {
     if seconds < 1 {
         return Change::NONE;
+    }
+    if service.timers.len() >= MAX_TIMERS {
+        return Change {
+            changed: false,
+            log: Some(Op::log("timed: timer limit reached")),
+        };
     }
     let label = duration::human(seconds);
     service.timers.push(Timer {
@@ -309,6 +315,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_context;
 
     #[test]
     fn command_seconds_floors_and_rejects_bad_values() {
@@ -318,5 +325,21 @@ mod tests {
         assert_eq!(seconds(json!("65")), Some(65));
         assert_eq!(seconds(json!("nope")), None);
         assert_eq!(seconds(json!(null)), None);
+    }
+
+    #[test]
+    fn start_timer_stops_at_the_limit() {
+        let ctx =
+            test_context::context("start", json!({}), json!({}), json!({}));
+        let mut service = Service::new();
+        for index in 0..MAX_TIMERS {
+            let change =
+                start_timer(&ctx, &mut service, 60, &index.to_string(), None);
+            assert!(change.changed, "timer {index} refused");
+        }
+        let refused = start_timer(&ctx, &mut service, 60, "extra", None);
+        assert!(!refused.changed);
+        assert!(refused.log.is_some());
+        assert_eq!(service.timers.len(), MAX_TIMERS);
     }
 }

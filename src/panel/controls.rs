@@ -102,6 +102,10 @@ fn start(ctx: &Context, panel: &mut Panel, text: &str) -> Vec<Op> {
         panel.error = Some(tr(ctx, "panel.invalid", &[]));
         return render(ctx, panel);
     };
+    if timer::list(ctx).len() >= timer::MAX_TIMERS {
+        panel.error = Some(tr(ctx, "panel.full", &[]));
+        return render(ctx, panel);
+    }
 
     let mut ops = vec![timer::start_command(ctx, seconds, message.as_deref())];
     panel.new_text.clear();
@@ -109,4 +113,50 @@ fn start(ctx: &Context, panel: &mut Panel, text: &str) -> Vec<Op> {
     panel.input_key = panel.input_key.saturating_add(1);
     ops.extend(render(ctx, panel));
     ops
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::test_context;
+
+    #[test]
+    fn start_refuses_past_the_timer_limit() {
+        let timers: Vec<Value> = (0..timer::MAX_TIMERS)
+            .map(|index| {
+                json!({
+                    "id": index.to_string(),
+                    "seconds": 60,
+                    "label": "1m",
+                    "paused": false,
+                    "endsAt": 60_000,
+                })
+            })
+            .collect();
+        let ctx = test_context::context(
+            "action",
+            json!({}),
+            json!({ "timers": timers }),
+            json!({}),
+        );
+        let mut panel = Panel::new();
+        panel.open = true;
+        panel.new_text = "5m".to_owned();
+
+        let ops = start(&ctx, &mut panel, "5m");
+        assert_eq!(panel.new_text, "5m");
+        assert!(panel.error.is_some());
+        assert!(
+            ops.iter()
+                .any(|op| serde_json::to_value(op).expect("op")["op"]
+                    == json!("panel_render"))
+        );
+        assert!(!ops.iter().any(|op| {
+            serde_json::to_string(op)
+                .expect("op")
+                .contains("timed.command")
+        }));
+    }
 }

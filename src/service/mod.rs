@@ -26,7 +26,7 @@ use crate::sync::lock;
 use crate::timer::{COMMAND_KEY, Timer, message_or_label, seed_sequence, sort};
 
 use self::commands::{handle_command, ipc};
-use self::store::{load, publish};
+use self::store::{load, publish, trim};
 
 const MAX_INTERVAL_MS: i64 = 86_400_000;
 
@@ -110,6 +110,7 @@ fn start(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     }
     seed_sequence(service.last_command);
     expire(ctx, service, ops);
+    trim(service, ops);
     commit(ctx, service, ops);
 }
 

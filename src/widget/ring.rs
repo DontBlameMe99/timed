@@ -12,7 +12,7 @@ use noctalia_rs::{Context, Op};
 use serde_json::Value;
 
 use super::Widget;
-use super::label::{badge_role, color};
+use super::label::{badge_role, color, count_text};
 use crate::file;
 use crate::sync::lock;
 use crate::timer::Timer;
@@ -49,7 +49,7 @@ impl Ring<'_> {
                 .map_or(RING_STEPS, |timer| {
                     timer.fraction_step(now, RING_STEPS)
                 }),
-            count: self.show_count.then_some(self.count),
+            count: self.show_count.then(|| count_text(self.count)),
         }
     }
 }
@@ -61,7 +61,7 @@ pub(super) struct Picture {
     arc: String,
     track: String,
     step: u16,
-    count: Option<usize>,
+    count: Option<String>,
 }
 
 impl Picture {
@@ -69,7 +69,7 @@ impl Picture {
         let circumference = TAU * f64::from(RING_RADIUS);
         let fraction = f64::from(self.step) / f64::from(RING_STEPS);
         let offset = circumference * (1.0 - fraction);
-        let count = count_markup(ctx, &self.arc, self.count);
+        let count = count_markup(ctx, &self.arc, self.count.as_deref());
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{RING_VIEWBOX}\" height=\"{RING_VIEWBOX}\" viewBox=\"0 0 {RING_VIEWBOX} {RING_VIEWBOX}\">\
              <circle cx=\"20\" cy=\"20\" r=\"{RING_RADIUS}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{RING_STROKE}\"/>\
@@ -99,10 +99,12 @@ fn font_family(ctx: &Context) -> String {
 ///
 /// Its coordinates sit on the same centre and inside the same view box as the
 /// circles above, so they move with [`RING_VIEWBOX`] and the ring geometry.
-fn count_markup(ctx: &Context, arc: &str, count: Option<usize>) -> String {
+fn count_markup(ctx: &Context, arc: &str, count: Option<&str>) -> String {
     count.map_or_else(String::new, |total| {
+        // Two characters need a smaller face to clear the ring stroke.
+        let size = if total.len() > 1 { 16 } else { 19 };
         format!(
-            "<text x=\"20\" y=\"26\" text-anchor=\"middle\" font-family=\"{}\" font-size=\"19\" font-weight=\"bold\" fill=\"{arc}\">{total}</text>",
+            "<text x=\"20\" y=\"26\" text-anchor=\"middle\" font-family=\"{}\" font-size=\"{size}\" font-weight=\"bold\" fill=\"{arc}\">{total}</text>",
             xml_escape(&font_family(ctx))
         )
     })

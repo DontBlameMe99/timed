@@ -28,6 +28,7 @@
   "panel": {
     "empty": "No timers running",
     "ends_at": "Ends at {time}",
+    "full": "Timer limit reached",
     "invalid": "Invalid duration",
     "pause": "Pause",
     "paused_left": "Paused",

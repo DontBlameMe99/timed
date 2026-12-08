@@ -28,7 +28,6 @@
   "panel": {
     "empty": "No timers running",
     "ends_at": "Ends at {time}",
-    "full": "Timer limit reached",
     "invalid": "Invalid duration",
     "pause": "Pause",
     "paused_left": "Paused",
@@ -89,5 +88,8 @@
       "description": "Ring color when half or less of the timer remains.",
       "label": "Warning color"
     }
+  },
+  "timer": {
+    "full": "Timer limit reached"
   }
 }

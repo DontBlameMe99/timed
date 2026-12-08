@@ -85,7 +85,7 @@ pub const TRANSLATIONS: &[(&str, &str)] = &[
     ("panel.placeholder", "Duration - e.g. 5m or 2.5h"),
     ("panel.start", "Start"),
     ("panel.invalid", INVALID_DURATION),
-    ("panel.full", "Timer limit reached"),
+    ("timer.full", "Timer limit reached"),
     (
         "launcher.hint",
         "Try 1h5, 1y, 4s10h3m, 2.5h, or 5 for 5 minutes",

@@ -6,6 +6,7 @@ use noctalia_rs::{Context, Op};
 use serde_json::Value;
 
 use crate::duration;
+use crate::i18n::tr;
 use crate::math::quotient;
 use crate::timer::{LAST_COMMAND_KEY, MAX_TIMERS, Timer};
 
@@ -136,11 +137,12 @@ fn stop_all_action(service: &mut Service) -> Change {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the context, the owner, and the new timer's seconds, id and message"
+    reason = "the context, the owner, the op sink, and the new timer's seconds, id and message"
 )]
 fn start_timer(
     ctx: &Context,
     service: &mut Service,
+    ops: &mut Vec<Op>,
     seconds: i64,
     id: &str,
     message: Option<String>,
@@ -149,6 +151,9 @@ fn start_timer(
         return Change::NONE;
     }
     if service.timers.len() >= MAX_TIMERS {
+        let title = tr(ctx, "notify.title", &[]);
+        let body = tr(ctx, "timer.full", &[]);
+        ops.push(Op::notify_error(&title, &body));
         return Change {
             changed: false,
             log: Some(Op::log("timed: timer limit reached")),
@@ -247,7 +252,7 @@ fn apply_command(
                 .get("message")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            start_timer(ctx, service, seconds, new, message)
+            start_timer(ctx, service, ops, seconds, new, message)
         }
         "stop" => stop_action(service, id),
         "pause" => pause_action(ctx, service, id),
@@ -280,7 +285,7 @@ pub(super) fn ipc(
             };
             service.ipc_seq = service.ipc_seq.saturating_add(1);
             let id = format!("{}-{}", ctx.now_ms, service.ipc_seq);
-            start_timer(ctx, service, seconds, &id, message)
+            start_timer(ctx, service, ops, seconds, &id, message)
         }
         "stop-all" => stop_all_action(service),
         "stop" => stop_action(service, Some(&payload)),
@@ -332,14 +337,28 @@ mod tests {
         let ctx =
             test_context::context("start", json!({}), json!({}), json!({}));
         let mut service = Service::new();
+        let mut ops = Vec::new();
         for index in 0..MAX_TIMERS {
-            let change =
-                start_timer(&ctx, &mut service, 60, &index.to_string(), None);
+            let change = start_timer(
+                &ctx,
+                &mut service,
+                &mut ops,
+                60,
+                &index.to_string(),
+                None,
+            );
             assert!(change.changed, "timer {index} refused");
         }
-        let refused = start_timer(&ctx, &mut service, 60, "extra", None);
+        ops.clear();
+        let refused =
+            start_timer(&ctx, &mut service, &mut ops, 60, "extra", None);
         assert!(!refused.changed);
         assert!(refused.log.is_some());
+        assert!(
+            ops.iter()
+                .any(|op| serde_json::to_value(op).expect("op")["op"]
+                    == json!("notify_error"))
+        );
         assert_eq!(service.timers.len(), MAX_TIMERS);
     }
 }

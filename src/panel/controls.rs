@@ -103,7 +103,7 @@ fn start(ctx: &Context, panel: &mut Panel, text: &str) -> Vec<Op> {
         return render(ctx, panel);
     };
     if timer::list(ctx).len() >= timer::MAX_TIMERS {
-        panel.error = Some(tr(ctx, "panel.full", &[]));
+        panel.error = Some(tr(ctx, "timer.full", &[]));
         return render(ctx, panel);
     }
 

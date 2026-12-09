@@ -108,6 +108,16 @@ pub(super) fn set_label(
     }
 }
 
+/// The count the badge and the ring show. The ring has room for one digit, so
+/// anything past nine reads as "9+" in both.
+pub(super) fn count_text(count: usize) -> String {
+    if count > 9 {
+        "9+".to_owned()
+    } else {
+        count.to_string()
+    }
+}
+
 pub(super) fn count_badge(count: usize, role: &str) -> ui::UiNode {
     ui::row(
         Props::new()
@@ -117,7 +127,7 @@ pub(super) fn count_badge(count: usize, role: &str) -> ui::UiNode {
             .text("align", "center"),
         vec![ui::label(
             Props::new()
-                .text("text", count.to_string())
+                .text("text", count_text(count))
                 .text("color", role.to_owned())
                 .text("fontWeight", "bold")
                 .int("fontSize", 12),
@@ -233,5 +243,12 @@ mod tests {
             ..spec
         };
         assert_eq!(label(&config, &vertical).text, None);
+    }
+
+    #[test]
+    fn count_text_stops_at_nine_plus() {
+        assert_eq!(count_text(1), "1");
+        assert_eq!(count_text(9), "9");
+        assert_eq!(count_text(10), "9+");
     }
 }

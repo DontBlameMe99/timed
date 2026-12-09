@@ -26,7 +26,7 @@ use crate::sync::lock;
 use crate::timer::{COMMAND_KEY, Timer, message_or_label, seed_sequence, sort};
 
 use self::commands::{handle_command, ipc};
-use self::store::{load, publish};
+use self::store::{load, publish, trim};
 
 const MAX_INTERVAL_MS: i64 = 86_400_000;
 
@@ -104,12 +104,16 @@ fn start(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     load(ctx, service, ops);
     sort(&mut service.timers);
     ops.push(Op::state_watch(COMMAND_KEY, "command"));
+    // Expire first so a finished timer cannot hold a slot against a command
+    // that the shell issued while the service was down.
+    expire(ctx, service, ops);
 
     if let Some(command) = ctx.host.get("timed_command") {
         handle_command(ctx, service, command, ops);
     }
     seed_sequence(service.last_command);
-    expire(ctx, service, ops);
+    sort(&mut service.timers);
+    trim(service, ops);
     commit(ctx, service, ops);
 }
 

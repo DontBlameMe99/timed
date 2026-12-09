@@ -8,7 +8,7 @@ use noctalia_rs::{Context, Op};
 use serde_json::Value;
 
 use crate::file;
-use crate::timer::{FILE_NAME, STATE_KEY, Timer};
+use crate::timer::{FILE_NAME, MAX_TIMERS, STATE_KEY, Timer};
 
 use super::Service;
 
@@ -31,6 +31,18 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
 
     service.saved = Some(contents);
     service.timers = saved.iter().filter_map(normalize).collect();
+}
+
+/// Drops the timers past the cap, keeping the nearest ones because the list is
+/// sorted. Runs after expiry, so a finished timer cannot hold a slot.
+pub(super) fn trim(service: &mut Service, ops: &mut Vec<Op>) {
+    if service.timers.len() <= MAX_TIMERS {
+        return;
+    }
+    service.timers.truncate(MAX_TIMERS);
+    ops.push(Op::log(format!(
+        "timed: kept the first {MAX_TIMERS} timers"
+    )));
 }
 
 /// Accepts only complete entries, so a half-written file cannot resurrect a

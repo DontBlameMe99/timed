@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
+use timed::timer::MAX_TIMERS;
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -366,6 +367,138 @@ fn service_load_applies_the_command_snapshot_without_queries() {
     assert_eq!(published[0]["message"], json!("tea"));
 
     drop(helper);
+}
+
+#[test]
+fn load_keeps_live_timers_over_the_limit() {
+    let root = scratch("service-cap-load");
+    let saved: Vec<Value> = (0..MAX_TIMERS + 4)
+        .map(|index| {
+            let at = i64::try_from(index).expect("index");
+            json!({
+                "id": at.to_string(),
+                "seconds": 60,
+                "label": "1m",
+                "paused": false,
+                "endsAt": if at < 2 {
+                    NOW - 1_000
+                } else {
+                    NOW + 60_000 + at * 1_000
+                },
+            })
+        })
+        .collect();
+    let mut helper = Helper::start(&root);
+    fs::write(
+        root.join("data/timers.json"),
+        json!({ "timers": saved }).to_string(),
+    )
+    .expect("seed");
+
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "load",
+        json!({ "source": "load" }),
+    );
+
+    let published = timers(&ops).expect("published");
+    let list = published.as_array().expect("list");
+    assert_eq!(list.len(), MAX_TIMERS);
+    assert_eq!(
+        list.first().and_then(|timer| timer["id"].as_str()),
+        Some("2")
+    );
+    assert!(list.iter().all(|timer| {
+        timer["id"]
+            .as_str()
+            .is_some_and(|id| id != "0" && id != "1")
+    }));
+}
+
+#[test]
+fn startup_expires_before_admitting_a_pending_start() {
+    let root = scratch("service-cap-expire-command");
+    let mut helper = Helper::start(&root);
+    let saved: Vec<Value> = (0..MAX_TIMERS)
+        .map(|index| {
+            json!({
+                "id": index.to_string(),
+                "seconds": 60,
+                "label": "1m",
+                "paused": false,
+                "endsAt": NOW - 1_000,
+            })
+        })
+        .collect();
+    fs::write(
+        root.join("data/timers.json"),
+        json!({ "timers": saved }).to_string(),
+    )
+    .expect("seed");
+    helper.host["timed_command"] =
+        json!({ "action": "start", "seconds": 300, "n": NOW });
+    helper.host["timed_last_command"] = json!(0);
+
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "load",
+        json!({ "source": "load" }),
+    );
+
+    let published = timers(&ops).expect("published");
+    let list = published.as_array().expect("list");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["label"], json!("5m"));
+}
+
+#[test]
+fn startup_sorts_before_trimming_the_loaded_list() {
+    let root = scratch("service-cap-trim-command");
+    let mut helper = Helper::start(&root);
+    let mut saved: Vec<Value> = (0..MAX_TIMERS + 9)
+        .map(|index| {
+            let at = i64::try_from(index).expect("index");
+            json!({
+                "id": at.to_string(),
+                "seconds": 600,
+                "label": "10m",
+                "paused": false,
+                "endsAt": NOW + (at + 1) * 10_000,
+            })
+        })
+        .collect();
+    saved.push(json!({
+        "id": "paused",
+        "seconds": 600,
+        "label": "10m",
+        "paused": true,
+        "remainingMs": 1_000,
+    }));
+    fs::write(
+        root.join("data/timers.json"),
+        json!({ "timers": saved }).to_string(),
+    )
+    .expect("seed");
+    helper.host["timed_command"] = json!({
+        "action": "resume",
+        "id": "paused",
+        "n": NOW
+    });
+    helper.host["timed_last_command"] = json!(0);
+
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "load",
+        json!({ "source": "load" }),
+    );
+
+    let published = timers(&ops).expect("published");
+    let list = published.as_array().expect("list");
+    assert_eq!(list.len(), MAX_TIMERS);
+    assert_eq!(
+        list.first().and_then(|timer| timer["id"].as_str()),
+        Some("paused")
+    );
 }
 
 #[test]

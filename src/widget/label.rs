@@ -47,14 +47,6 @@ pub(super) fn badge_role<'a>(
     )
 }
 
-/// What the bar label needs: the nearest timer, whether the bar is vertical,
-/// and the clock it counts down from.
-pub(super) struct LabelSpec<'a> {
-    pub(super) nearest: Option<&'a Timer>,
-    pub(super) vertical: bool,
-    pub(super) now: i64,
-}
-
 /// The bar text and the color role it takes.
 pub(super) struct BarLabel {
     text: Option<String>,
@@ -63,7 +55,7 @@ pub(super) struct BarLabel {
 
 impl BarLabel {
     /// No text, in the default text color.
-    fn plain() -> Self {
+    pub(super) fn plain() -> Self {
         Self {
             text: None,
             color: "on_surface".to_owned(),
@@ -71,14 +63,16 @@ impl BarLabel {
     }
 }
 
-pub(super) fn label(config: &Config, spec: &LabelSpec<'_>) -> BarLabel {
-    let Some(timer) =
-        spec.nearest.filter(|_| config.show_text && !spec.vertical)
-    else {
+pub(super) fn label(
+    config: &Config,
+    nearest: Option<&Timer>,
+    now: i64,
+) -> BarLabel {
+    let Some(timer) = nearest.filter(|_| config.show_text) else {
         return BarLabel::plain();
     };
-    let text = duration::approx_detailed(timer.remaining_seconds(spec.now));
-    let color = State::of(timer, spec.now)
+    let text = duration::approx_detailed(timer.remaining_seconds(now));
+    let color = State::of(timer, now)
         .text_role(&config.colors)
         .unwrap_or_else(|| "on_surface".to_owned());
     BarLabel {
@@ -299,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn label_hides_when_vertical_or_disabled() {
+    fn label_hides_when_disabled() {
         let timer = running();
         let ctx = test_context::context(
             "render",
@@ -308,20 +302,9 @@ mod tests {
             json!({ "now_ms": 1_000 }),
         );
         let config = Config::read(&ctx);
-        let spec = LabelSpec {
-            nearest: Some(&timer),
-            vertical: false,
-            now: 1_000,
-        };
-        let hidden = label(&config, &spec);
+        let hidden = label(&config, Some(&timer), 1_000);
         assert_eq!(hidden.text, None);
         assert_eq!(hidden.color, "on_surface");
-
-        let vertical = LabelSpec {
-            vertical: true,
-            ..spec
-        };
-        assert_eq!(label(&config, &vertical).text, None);
     }
 
     #[test]

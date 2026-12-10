@@ -61,9 +61,9 @@ pub(super) fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
     }
 
     match name.as_str() {
-        "stop_all" => vec![timer::send(ctx, json!({ "action": "stop-all" }))],
+        "stop_all" => vec![timer::stop_all_command(ctx)],
         "draft" => {
-            panel.new_text = argument(ctx, 0);
+            panel.new_text = payload_text(ctx);
             if panel.error.take().is_some() {
                 render(ctx, panel)
             } else {
@@ -75,7 +75,7 @@ pub(super) fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
             start(ctx, panel, &text)
         }
         "submit" => {
-            let text = argument(ctx, 0);
+            let text = payload_text(ctx);
             start(ctx, panel, &text)
         }
         _ => Vec::new(),
@@ -84,14 +84,11 @@ pub(super) fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
 
 /// Reads one payload argument as text. Numbers keep their own spelling and
 /// every other shape counts as an empty box.
-fn argument(ctx: &Context, index: usize) -> String {
-    match ctx.payload_arg(index) {
+fn payload_text(ctx: &Context) -> String {
+    match ctx.payload_arg(0) {
         Some(Value::String(value)) => value.clone(),
         Some(Value::Number(value)) => value.to_string(),
-        Some(
-            Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null,
-        )
-        | None => String::new(),
+        _ => String::new(),
     }
 }
 

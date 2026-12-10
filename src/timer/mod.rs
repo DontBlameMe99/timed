@@ -3,19 +3,18 @@
 mod clock;
 mod commands;
 
-use std::cmp::Ordering;
-
 use noctalia_rs::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cmp::Ordering;
 
 use crate::duration::DAY;
 use crate::i18n::tr;
-use crate::math::{quotient, remainder};
+use crate::math::quotient;
 
 pub use self::clock::{Clock, format_time};
-pub(crate) use self::commands::seed_sequence;
-pub use self::commands::{send, start_command, toggle_id};
+pub(crate) use self::commands::{saved_last_command, seed_sequence};
+pub use self::commands::{send, start_command, stop_all_command, toggle_id};
 
 /// Key the service publishes the timer list to. This is the bridge's shared
 /// plugin state key, so every entry renders when the list changes.
@@ -61,7 +60,7 @@ pub struct Timer {
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub remaining_ms: Option<i64>,
+    pub paused_ms: Option<i64>,
 }
 
 impl Timer {
@@ -85,13 +84,13 @@ impl Timer {
             message,
             paused: false,
             ends_at,
-            remaining_ms: None,
+            paused_ms: None,
         }
     }
     #[must_use]
     pub fn remaining_ms(&self, now: i64) -> i64 {
         if self.paused {
-            return self.remaining_ms.unwrap_or(0).max(0);
+            return self.paused_ms.unwrap_or(0).max(0);
         }
         self.ends_at.map_or(0, |end| end.saturating_sub(now)).max(0)
     }
@@ -99,8 +98,7 @@ impl Timer {
     #[must_use]
     pub fn remaining_seconds(&self, now: i64) -> i64 {
         let remaining = self.remaining_ms(now);
-        quotient(remaining, 1_000)
-            .saturating_add(i64::from(remainder(remaining, 1_000) != 0))
+        quotient(remaining.saturating_add(999), 1_000)
     }
 
     /// The end time as the shell formats it: a clock for today, a date for a
@@ -160,12 +158,6 @@ impl Timer {
             total_steps.saturating_mul(2),
         );
         (boundary < remaining).then_some(remaining.saturating_sub(boundary))
-    }
-
-    /// Whether `fraction` of the timer is at or below `share`, in percent.
-    #[must_use]
-    pub fn within(&self, now: i64, share: i64) -> bool {
-        self.within_ms(self.remaining_ms(now), share)
     }
 
     #[must_use]
@@ -241,7 +233,7 @@ fn update_one(slot: &mut Timer, value: &Value) -> bool {
     assign_option(&mut slot.message, fields.message);
     slot.paused = fields.paused;
     slot.ends_at = fields.ends_at;
-    slot.remaining_ms = fields.remaining_ms;
+    slot.paused_ms = fields.paused_ms;
     true
 }
 
@@ -255,7 +247,7 @@ fn parse_one(value: &Value) -> Option<Timer> {
         message: fields.message.map(ToOwned::to_owned),
         paused: fields.paused,
         ends_at: fields.ends_at,
-        remaining_ms: fields.remaining_ms,
+        paused_ms: fields.paused_ms,
     })
 }
 
@@ -268,7 +260,7 @@ struct Fields<'a> {
     message: Option<&'a str>,
     paused: bool,
     ends_at: Option<i64>,
-    remaining_ms: Option<i64>,
+    paused_ms: Option<i64>,
 }
 
 fn fields_of(value: &Value) -> Option<Fields<'_>> {
@@ -280,7 +272,7 @@ fn fields_of(value: &Value) -> Option<Fields<'_>> {
         message: option_text_field(object, "message").ok()?,
         paused: bool_field(object, "paused").ok()?.unwrap_or_default(),
         ends_at: option_int_field(object, "endsAt").ok()?,
-        remaining_ms: option_int_field(object, "remainingMs").ok()?,
+        paused_ms: option_int_field(object, "remainingMs").ok()?,
     })
 }
 
@@ -371,9 +363,9 @@ fn order(left: &Timer, right: &Timer) -> Ordering {
         (false, true) => Ordering::Less,
         (true, false) => Ordering::Greater,
         (true, true) => left
-            .remaining_ms
+            .paused_ms
             .unwrap_or(0)
-            .cmp(&right.remaining_ms.unwrap_or(0)),
+            .cmp(&right.paused_ms.unwrap_or(0)),
         (false, false) => {
             left.ends_at.unwrap_or(0).cmp(&right.ends_at.unwrap_or(0))
         }
@@ -386,20 +378,16 @@ mod tests {
     use crate::test_context;
     use serde_json::json;
 
-    fn running() -> Timer {
-        Timer::new("one".to_owned(), 600, "10m".to_owned(), None, Some(601_000))
-    }
-
     #[test]
     fn remaining_ms_follows_end_time_or_pause() {
-        assert_eq!(running().remaining_ms(1_000), 600_000);
-        assert_eq!(running().remaining_ms(700_000), 0);
+        assert_eq!(test_context::running_timer().remaining_ms(1_000), 600_000);
+        assert_eq!(test_context::running_timer().remaining_ms(700_000), 0);
 
         let paused = Timer {
             paused: true,
             ends_at: None,
-            remaining_ms: Some(12_345),
-            ..running()
+            paused_ms: Some(12_345),
+            ..test_context::running_timer()
         };
         assert_eq!(paused.remaining_ms(0), 12_345);
     }
@@ -409,19 +397,19 @@ mod tests {
         let late = Timer {
             id: "late".to_owned(),
             ends_at: Some(9_000),
-            ..running()
+            ..test_context::running_timer()
         };
         let early = Timer {
             id: "early".to_owned(),
             ends_at: Some(5_000),
-            ..running()
+            ..test_context::running_timer()
         };
         let paused = Timer {
             id: "paused".to_owned(),
             paused: true,
             ends_at: None,
-            remaining_ms: Some(1_000),
-            ..running()
+            paused_ms: Some(1_000),
+            ..test_context::running_timer()
         };
         let mut timers = vec![late, paused, early];
         sort(&mut timers);
@@ -468,7 +456,7 @@ mod tests {
             let expected: Vec<Timer> =
                 ctx.state_value("timers").unwrap_or_default();
             assert_eq!(list(&ctx), expected, "{state}");
-            let mut reused = vec![running()];
+            let mut reused = vec![test_context::running_timer()];
             list_into(&ctx, &mut reused);
             assert_eq!(reused, expected, "{state}");
         }

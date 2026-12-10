@@ -224,7 +224,7 @@ fn end_format<'a>(timer: &Timer, clock: &'a Clock) -> &'a str {
 /// The stop-all button is the only control up here and it appears only when
 /// there is more than one timer to stop, because stopping a single timer is the
 /// row's own stop button. This is the only place that rule lives.
-pub(super) fn header_children(ctx: &Context, count: usize) -> Vec<ui::UiNode> {
+pub(super) fn header(ctx: &Context, count: usize) -> ui::UiNode {
     let mut children = vec![ui::row(
         Props::new().int("gap", 8).text("align", "center"),
         vec![ui::label(
@@ -243,7 +243,13 @@ pub(super) fn header_children(ctx: &Context, count: usize) -> Vec<ui::UiNode> {
                 .call("onClick", "stop_all"),
         ));
     }
-    children
+    ui::row(
+        Props::new()
+            .text("align", "center")
+            .text("justify", "space_between")
+            .int("gap", 8),
+        children,
+    )
 }
 
 pub(super) fn body(
@@ -404,7 +410,7 @@ mod tests {
             message: None,
             paused: false,
             ends_at: Some(1_700_000_000_000),
-            remaining_ms: None,
+            paused_ms: None,
         };
         let clock = Clock {
             now: 1_699_910_000_000,

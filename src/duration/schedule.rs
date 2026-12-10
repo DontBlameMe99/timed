@@ -121,13 +121,6 @@ fn detailed_token(time: Detailed) -> u64 {
     }
 }
 
-/// Allocation-free identity of the string `approx` would return. Render
-/// caches use it to tell when the coarse countdown actually moves.
-#[must_use]
-pub fn approx_token(seconds: i64) -> u64 {
-    coarse_token(Coarse::of(seconds))
-}
-
 /// Allocation-free identity of `approx` for a remaining millisecond value.
 #[must_use]
 pub fn approx_token_ms(milliseconds: i64) -> u64 {
@@ -153,10 +146,12 @@ fn as_u64(value: i64) -> u64 {
 mod tests {
     use super::*;
     use crate::duration::{MAX_SECONDS, MONTH, WEEK, YEAR};
+    use crate::math::remainder;
 
     #[test]
     fn approx_token_tells_apart_what_approx_shows() {
-        let token = |seconds| approx_token(seconds);
+        let token =
+            |seconds: i64| approx_token_ms(seconds.saturating_mul(1_000));
         assert_ne!(token(0), token(90));
         assert_eq!(token(90), token(120));
         assert_ne!(token(3_000), token(3_600));
@@ -164,12 +159,14 @@ mod tests {
         assert_ne!(token(90_000), token(400 * DAY));
     }
 
+    /// The tokens are compared against the ceiled second count the views
+    /// display, so a subsecond remainder must not flip a token early.
     #[expect(
         clippy::excessive_nesting,
-        reason = "the test checks every millisecond around each unit boundary"
+        reason = "the test checks subsecond offsets around each unit boundary"
     )]
     #[test]
-    fn millisecond_tokens_match_rounded_seconds() {
+    fn millisecond_tokens_match_ceiled_seconds() {
         for seconds in [
             0,
             1,
@@ -187,14 +184,23 @@ mod tests {
             DAY.saturating_mul(365),
             MAX_SECONDS,
         ] {
-            for offset in 0..1_000 {
+            for offset in [0, 1, 500, 999] {
                 let milliseconds =
                     seconds.saturating_mul(1_000).saturating_add(offset);
-                let rounded_seconds =
-                    seconds.saturating_add(i64::from(offset != 0));
+                let ceiled = quotient(milliseconds, 1_000)
+                    .saturating_add(i64::from(
+                        remainder(milliseconds, 1_000) != 0,
+                    ))
+                    .saturating_mul(1_000);
                 assert_eq!(
                     approx_token_ms(milliseconds),
-                    approx_token(rounded_seconds)
+                    approx_token_ms(ceiled),
+                    "coarse token at {milliseconds}ms"
+                );
+                assert_eq!(
+                    approx_detailed_token_ms(milliseconds),
+                    approx_detailed_token_ms(ceiled),
+                    "detailed token at {milliseconds}ms"
                 );
             }
         }

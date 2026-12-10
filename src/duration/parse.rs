@@ -74,32 +74,17 @@ pub fn split(text: &str) -> Option<(i64, Option<String>)> {
     if input.is_empty() {
         return None;
     }
+    if let Some(seconds) = parse(input) {
+        return Some((seconds, None));
+    }
     let end = input
         .bytes()
         .position(|byte: u8| byte.is_ascii_whitespace())
         .unwrap_or(input.len());
-    if end == input.len() {
-        return parse(input).map(|seconds| (seconds, None));
-    }
-    let rest = input[end..].trim();
-    let continues = continues_duration(rest);
-    if continues && let Some(seconds) = parse(input) {
-        return Some((seconds, None));
-    }
     let seconds = parse(&input[..end])?;
+    let rest = input[end..].trim();
     let message = (!rest.is_empty()).then(|| rest.to_owned());
     Some((seconds, message))
-}
-
-/// Whether the rest of the text still looks like part of the same duration, so
-/// `1h 5m` stays one duration while `30 walk the dog` splits after the first
-/// word.
-fn continues_duration(text: &str) -> bool {
-    text.as_bytes().first().copied().is_some_and(|byte| {
-        byte.is_ascii_digit()
-            || is_separator(byte)
-            || unit_seconds(byte.to_ascii_lowercase() as char).is_some()
-    })
 }
 
 const fn is_separator(byte: u8) -> bool {

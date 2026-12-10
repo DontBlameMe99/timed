@@ -18,14 +18,17 @@ pub fn seed_sequence(value: i64) {
     *lock(&SEQUENCE) = Some(value);
 }
 
+/// The last command sequence the host saved, or 0 when there is none.
+pub fn saved_last_command(ctx: &Context) -> i64 {
+    ctx.host
+        .get("timed_last_command")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
 fn next_sequence(ctx: &Context) -> i64 {
     let mut sequence = lock(&SEQUENCE);
-    let current = sequence.unwrap_or_else(|| {
-        ctx.host
-            .get("timed_last_command")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-    });
+    let current = sequence.unwrap_or_else(|| saved_last_command(ctx));
     let next = ctx.now_ms.max(current.saturating_add(1));
     *sequence = Some(next);
     next
@@ -51,6 +54,12 @@ pub fn start_command(ctx: &Context, seconds: i64, message: Option<&str>) -> Op {
     send(ctx, command)
 }
 
+/// Stops every timer.
+#[must_use]
+pub fn stop_all_command(ctx: &Context) -> Op {
+    send(ctx, json!({ "action": "stop-all" }))
+}
+
 #[must_use]
 pub fn toggle_id(ctx: &Context, id: &str) -> Option<Op> {
     let paused = ctx
@@ -62,12 +71,8 @@ pub fn toggle_id(ctx: &Context, id: &str) -> Option<Op> {
         .get("paused")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    Some(toggle_command(ctx, paused, id))
-}
-
-fn toggle_command(ctx: &Context, paused: bool, id: &str) -> Op {
     let action = if paused { "resume" } else { "pause" };
-    send(ctx, json!({ "action": action, "id": id }))
+    Some(send(ctx, json!({ "action": action, "id": id })))
 }
 
 #[cfg(test)]

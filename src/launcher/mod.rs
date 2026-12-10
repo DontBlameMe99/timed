@@ -107,11 +107,10 @@ pub fn global(ctx: &Context) -> Result<Vec<Op>> {
             let mut suppressed = lock(&GLOBAL_SUPPRESSED);
             let skip = take_suppression(&source, &mut suppressed);
             drop(suppressed);
-            if skip || !ctx.config_bool("always_available", false) {
-                return Ok(launcher_results(text, Vec::new()));
-            }
             let query = text.trim_ascii();
-            if duration::split(query).is_none() {
+            let available = ctx.config_bool("always_available", false)
+                && duration::split(query).is_some();
+            if skip || !available {
                 return Ok(launcher_results(text, Vec::new()));
             }
             let row = start_row(ctx, query);
@@ -137,7 +136,7 @@ fn activate(ctx: &Context, id: &str) -> Vec<Op> {
         return Vec::new();
     }
     if id == "stop-all" {
-        return vec![timer::send(ctx, json!({ "action": "stop-all" }))];
+        return vec![timer::stop_all_command(ctx)];
     }
 
     let Some((action, rest)) = id.split_once(':') else {
@@ -166,6 +165,13 @@ mod tests {
     use super::*;
     use crate::test_context;
 
+    fn rows_of(ops: &[Op]) -> &[Value] {
+        let Op::LauncherResults { rows, .. } = &ops[0] else {
+            panic!("expected launcher results");
+        };
+        rows
+    }
+
     #[test]
     fn global_handler_only_answers_when_available() {
         let mut ctx = test_context::context(
@@ -176,24 +182,15 @@ mod tests {
         );
         ctx.payload = json!({ "text": "2h5m test" });
         let ops = global(&ctx).expect("ops");
-        let Op::LauncherResults { rows, .. } = &ops[0] else {
-            panic!("expected launcher results");
-        };
-        assert_eq!(rows[0]["id"], json!("start:7500:test"));
+        assert_eq!(rows_of(&ops)[0]["id"], json!("start:7500:test"));
 
         ctx.config = json!({ "always_available": false });
         let ops = global(&ctx).expect("ops");
-        let Op::LauncherResults { rows, .. } = &ops[0] else {
-            panic!("expected launcher results");
-        };
-        assert_eq!(rows.as_slice(), &[] as &[Value]);
+        assert_eq!(rows_of(&ops), &[] as &[Value]);
 
         ctx.config = json!({ "always_available": true });
         ctx.payload = json!({ "text": "test" });
         let ops = global(&ctx).expect("ops");
-        let Op::LauncherResults { rows, .. } = &ops[0] else {
-            panic!("expected launcher results");
-        };
-        assert_eq!(rows.as_slice(), &[] as &[Value]);
+        assert_eq!(rows_of(&ops), &[] as &[Value]);
     }
 }

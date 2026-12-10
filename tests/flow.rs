@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
+use timed::test_context;
 use timed::timer::MAX_TIMERS;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -152,47 +153,24 @@ impl Drop for Helper {
     }
 }
 
+/// The shared host snapshot without a state version, so these tests follow
+/// the no-revision compare path in the render caches.
+fn host() -> Value {
+    let mut host = test_context::host(NOW);
+    if let Some(object) = host.as_object_mut() {
+        object.remove("timed_state_version");
+    }
+    host
+}
+
 fn config(entry: &str) -> Value {
     if entry == "timed" {
-        return json!({
-            "show_text": true,
-            "show_count": true,
-            "show_progress": true,
-            "hide_when_idle": false,
-            "use_urgency_colors": true,
-            "safe_color": "tertiary",
-            "warning_color": "secondary",
-            "urgent_color": "error",
-            "idle_color": "primary",
-        });
+        return test_context::widget_config();
     }
     if entry == "launcher_global" {
         return json!({ "always_available": true });
     }
     json!({})
-}
-
-fn host() -> Value {
-    json!({
-        "now_ms": NOW,
-        "pluginDir": "/plugin",
-        "pluginDataDir": "/data",
-        "bar": { "vertical": false, "output_name": "DP-1" },
-        "colors": {
-            "primary": "#CBA6F7",
-            "secondary": "#F9E2AF",
-            "tertiary": "#8BD5CA",
-            "error": "#F38BA8",
-            "on_surface": "#CDD6F4",
-            "on_surface_variant": "#A6ADC8",
-            "outline_variant": "#4C4F69"
-        },
-        "setting": {
-            "shell.font_family": "sans-serif",
-            "shell.time_format": "%H:%M",
-            "shell.date_format": "%Y-%m-%d"
-        }
-    })
 }
 
 fn timers(ops: &[Value]) -> Option<Value> {

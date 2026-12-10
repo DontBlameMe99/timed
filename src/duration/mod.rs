@@ -27,9 +27,7 @@ use crate::math::quotient;
 pub use self::format::{approx, approx_detailed, clock, human};
 pub use self::parse::{parse, split};
 pub(crate) use self::schedule::next_detailed_change_ms;
-pub use self::schedule::{
-    approx_detailed_token_ms, approx_token, approx_token_ms,
-};
+pub use self::schedule::{approx_detailed_token_ms, approx_token_ms};
 
 // The fixed unit lengths everything counts with. A month is 30 days and a year
 // 365, which is why a timer can show 1y 1mo without a calendar.

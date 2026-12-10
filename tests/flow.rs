@@ -78,7 +78,7 @@ impl Helper {
             state: json!({}),
             sequence: 0,
             response: json!({}),
-            host: test_context::host(NOW),
+            host: host(),
             queries: 0,
         }
     }
@@ -90,7 +90,7 @@ impl Helper {
     }
 
     fn now(&mut self, now: i64) -> &mut Self {
-        self.host = test_context::host(NOW);
+        self.host = host();
         self.host["now_ms"] = json!(now);
         self
     }
@@ -151,6 +151,16 @@ impl Drop for Helper {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The shared host snapshot without a state version, so these tests follow
+/// the no-revision compare path in the render caches.
+fn host() -> Value {
+    let mut host = test_context::host(NOW);
+    if let Some(object) = host.as_object_mut() {
+        object.remove("timed_state_version");
+    }
+    host
 }
 
 fn config(entry: &str) -> Value {

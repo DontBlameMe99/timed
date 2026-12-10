@@ -346,4 +346,187 @@ mod tests {
         assert!(!act(&ctx, &mut service, &mut ops, "pause", Some("one")));
         assert_eq!(ops.len(), count);
     }
+    /// Command seconds arrive as numbers and as strings (#37 in decimal
+    /// form, through the CLI): finite values floor, everything else refuses.
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "generated values stay far inside the i64 range"
+    )]
+    fn command_seconds_follows_the_value_rules() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (0_u8..6, -1.0e15_f64..1.0e15, "[0-9.\\-]|[a-z]*");
+        TestRunner::default()
+            .run(&strategy, |(kind, number, junk)| {
+                let expected = match kind {
+                    0 => Some(number.floor() as i64),
+                    1 => format!("  {number}  ")
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .map(|value| value.floor() as i64),
+                    2 => junk
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .map(|value| value.floor() as i64),
+                    _ => None,
+                };
+                let value = match kind {
+                    0 => json!({ "seconds": number }),
+                    1 => json!({ "seconds": format!("  {number}  ") }),
+                    2 => json!({ "seconds": junk }),
+                    3 => json!({ "seconds": true }),
+                    4 => json!({ "seconds": [number] }),
+                    _ => json!({}),
+                };
+                prop_assert_eq!(command_seconds(&value), expected);
+                Ok(())
+            })
+            .expect("command seconds property");
+    }
+
+    /// A present but untyped `id` must not fall back to `n` (#39): the
+    /// command then names nobody, instead of toggling a stranger.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn command_id_follows_the_presence_rules() {
+        use proptest::option;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (
+            option::of(prop::sample::select(vec![
+                json!("idea"),
+                json!(42),
+                json!(true),
+                Value::Null,
+                json!([1]),
+                json!({ "a": 1 }),
+            ])),
+            option::of(prop::sample::select(vec![
+                json!("en"),
+                json!(7),
+                json!(false),
+            ])),
+        );
+        TestRunner::default()
+            .run(&strategy, |(id, fallback)| {
+                let mut command = serde_json::Map::new();
+                if let Some(value) = &id {
+                    command.insert("id".into(), value.clone());
+                }
+                if let Some(value) = &fallback {
+                    command.insert("n".into(), value.clone());
+                }
+                let chosen = id.as_ref().or(fallback.as_ref());
+                let expected = match chosen {
+                    Some(Value::String(text)) => Some(text.clone()),
+                    Some(Value::Number(number)) => Some(number.to_string()),
+                    _ => None,
+                };
+                prop_assert_eq!(command_id(&Value::Object(command)), expected);
+                Ok(())
+            })
+            .expect("command id property");
+    }
+
+    /// Past fifty timers the shell drops the line and the plugin goes
+    /// silent (#50), so a start at the cap refuses, says why, and adds
+    /// nothing, from any prefill and for any duration. Absurd durations
+    /// and duplicate ids refuse quietly (#55).
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        clippy::too_many_lines,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn start_timer_never_passes_the_cap() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (0_usize..70, -5_i64..200, any::<bool>(), 0_u8..3);
+        TestRunner::default()
+            .run(&strategy, |(prefill, raw_seconds, dup, mode)| {
+                let seconds = match mode {
+                    1 => duration::MAX_SECONDS
+                        .saturating_add(1)
+                        .saturating_add(raw_seconds.abs()),
+                    2 => duration::MAX_SECONDS,
+                    _ => raw_seconds,
+                };
+                let duplicate = dup && prefill > 0;
+                let ctx = test_context::context(
+                    "start",
+                    json!({}),
+                    json!({}),
+                    json!({}),
+                );
+                let mut service = Service::new();
+                service.timers = (0..prefill)
+                    .map(|index| Timer {
+                        id: if index == 0 && dup {
+                            "extra".to_owned()
+                        } else {
+                            index.to_string()
+                        },
+                        seconds: 60,
+                        label: "1m".to_owned(),
+                        message: None,
+                        paused: false,
+                        ends_at: Some(60_000),
+                        paused_ms: None,
+                    })
+                    .collect();
+                let mut ops = Vec::new();
+                let started = start_timer(
+                    &ctx,
+                    &mut service,
+                    &mut ops,
+                    seconds,
+                    "extra",
+                    None,
+                );
+                let refused_quietly = !(1..=duration::MAX_SECONDS)
+                    .contains(&seconds)
+                    || duplicate;
+                if refused_quietly {
+                    prop_assert!(!started);
+                    prop_assert!(ops.is_empty());
+                    prop_assert_eq!(service.timers.len(), prefill);
+                } else if prefill >= MAX_TIMERS {
+                    prop_assert!(!started);
+                    prop_assert_eq!(service.timers.len(), prefill);
+                    let refused_with_toast = ops.iter().any(|op| {
+                        serde_json::to_value(op).expect("op")["op"]
+                            == json!("notify_error")
+                    });
+                    prop_assert!(refused_with_toast);
+                    let logged_limit = ops.iter().any(|op| {
+                        serde_json::to_value(op).expect("op")["message"]
+                            == json!("timed: timer limit reached")
+                    });
+                    prop_assert!(logged_limit);
+                } else {
+                    prop_assert!(started);
+                    prop_assert_eq!(service.timers.len(), prefill + 1);
+                    let added = &service.timers[prefill];
+                    prop_assert_eq!(&added.id, &"extra".to_owned());
+                    prop_assert_eq!(added.seconds, seconds);
+                    prop_assert_eq!(
+                        added.ends_at,
+                        Some(
+                            ctx.now_ms
+                                .saturating_add(seconds.saturating_mul(1_000))
+                        )
+                    );
+                }
+                Ok(())
+            })
+            .expect("timer cap property");
+    }
 }

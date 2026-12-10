@@ -314,4 +314,63 @@ mod tests {
             }
         }
     }
+
+    /// The host must never be handed a zero or negative wake (#14, #36):
+    /// whatever the timers and settings, the delay stays inside the clamp.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn next_interval_always_stays_inside_the_clamp() {
+        use proptest::collection;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let entry = (
+            any::<i64>(),
+            -100_000_i64..200_000_000,
+            any::<bool>(),
+            any::<i64>(),
+        );
+        let strategy = (
+            collection::vec(entry, 0..8),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+        );
+        TestRunner::default()
+            .run(
+                &strategy,
+                |(entries, progress, urgency_on, hide, fallback)| {
+                    let now: i64 = 1_800_000_000_000;
+                    let timers: Vec<Timer> = entries
+                        .iter()
+                        .map(|(seconds, offset, paused, remaining)| {
+                            let mut timer = running();
+                            timer.seconds = *seconds;
+                            timer.paused = *paused;
+                            timer.ends_at = Some(now.saturating_add(*offset));
+                            timer.paused_ms = Some(*remaining);
+                            timer
+                        })
+                        .collect();
+                    let mut settings = config(progress, urgency_on);
+                    settings.hide_when_idle = hide;
+                    let delay =
+                        next_interval(&timers, &settings, now, fallback);
+                    prop_assert!(
+                        (MIN_INTERVAL_MS..=HIDDEN_INTERVAL_MS).contains(&delay),
+                        "delay {delay}"
+                    );
+                    if timers.is_empty() && hide {
+                        prop_assert_eq!(delay, HIDDEN_INTERVAL_MS);
+                    } else if timers.iter().all(|timer| timer.paused) {
+                        prop_assert_eq!(delay, IDLE_INTERVAL_MS);
+                    }
+                    Ok(())
+                },
+            )
+            .expect("next interval property");
+    }
 }

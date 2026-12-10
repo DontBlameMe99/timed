@@ -461,4 +461,92 @@ mod tests {
             assert_eq!(reused, expected, "{state}");
         }
     }
+
+    /// The ring only redraws when its step moves (#15, #26), so the next
+    /// change must land exactly on the step boundary: one millisecond
+    /// earlier the step is lower, one millisecond later it is this one.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn next_fraction_step_lands_on_the_boundary() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (1_i64..100_000, 0_i64..100_000_000, 1_u16..=u16::MAX);
+        TestRunner::default()
+            .run(&strategy, |(seconds, remaining_in, steps)| {
+                let mut value = test_context::running_timer();
+                value.seconds = seconds;
+                let total = seconds.saturating_mul(1_000);
+                let remaining = remaining_in.min(total);
+                let step = value.fraction_step_ms(remaining, steps);
+                prop_assert!(step <= steps);
+                if let Some(delay) =
+                    value.next_fraction_step_ms(remaining, steps)
+                {
+                    prop_assert!(delay > 0 && delay <= remaining);
+                    let boundary = remaining.saturating_sub(delay);
+                    prop_assert!(
+                        value.fraction_step_ms(boundary, steps) < step
+                    );
+                    prop_assert_eq!(
+                        value.fraction_step_ms(
+                            boundary.saturating_add(1),
+                            steps
+                        ),
+                        step
+                    );
+                } else {
+                    prop_assert_eq!(step, 0);
+                }
+                Ok(())
+            })
+            .expect("next fraction step property");
+    }
+
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn fraction_step_stays_bounded_for_degenerate_timers() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (any::<i64>(), any::<i64>(), any::<u16>());
+        TestRunner::default()
+            .run(&strategy, |(seconds, remaining, steps)| {
+                let mut value = test_context::running_timer();
+                value.seconds = seconds;
+                let step = value.fraction_step_ms(remaining, steps);
+                prop_assert!(step <= steps);
+                if seconds <= 0 {
+                    prop_assert_eq!(step, steps);
+                }
+                Ok(())
+            })
+            .expect("fraction step bounds property");
+    }
+
+    /// The urgency bands read through `within_ms`, so its percentage
+    /// comparison must match exact rational arithmetic for every timer,
+    /// remaining time, and share (#14, #36).
+    #[test]
+    fn within_ms_matches_the_percentage_oracle() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (1_i64..100_000, 0_i64..100_000_000, 0_i64..=100);
+        TestRunner::default()
+            .run(&strategy, |(seconds, remaining_in, share)| {
+                let mut value = test_context::running_timer();
+                value.seconds = seconds;
+                let total = seconds.saturating_mul(1_000);
+                let remaining = remaining_in.min(total);
+                let expected = i128::from(remaining).saturating_mul(100)
+                    <= i128::from(total).saturating_mul(i128::from(share));
+                prop_assert_eq!(value.within_ms(remaining, share), expected);
+                Ok(())
+            })
+            .expect("within property");
+    }
 }

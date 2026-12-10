@@ -222,4 +222,178 @@ mod tests {
         blank["id"] = json!("");
         assert!(normalize(&blank).is_none());
     }
+
+    /// A saved list must come back exactly as written (#5): timers that
+    /// survive a shell restart keep their ids, end times, and places.
+    #[test]
+    fn normalize_round_trips_serialized_timers() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        use proptest::{collection, option};
+        let text = collection::vec(any::<char>(), 0..8)
+            .prop_map(|chars| chars.into_iter().collect::<String>());
+        let strategy = (
+            any::<bool>(),
+            1..=MAX_SECONDS,
+            any::<i64>(),
+            any::<i64>(),
+            collection::vec(any::<char>(), 1..8)
+                .prop_map(|chars| chars.into_iter().collect::<String>()),
+            text.clone(),
+            option::of(text),
+        );
+        TestRunner::default()
+            .run(
+                &strategy,
+                |(paused, seconds, ends_at, remaining, id, label, message)| {
+                    let timer = Timer {
+                        id,
+                        seconds,
+                        label,
+                        message,
+                        paused,
+                        ends_at: (!paused).then_some(ends_at),
+                        paused_ms: paused.then_some(
+                            remaining
+                                .clamp(0, MAX_SECONDS.saturating_mul(1_000)),
+                        ),
+                    };
+                    let saved =
+                        serde_json::to_value(&timer).expect("saved timer");
+                    prop_assert_eq!(normalize(&saved), Some(timer));
+                    Ok(())
+                },
+            )
+            .expect("normalize round trip property");
+    }
+
+    /// A half-written saved file must not resurrect a broken timer (#5, #21):
+    /// every field rule decides acceptance, and nothing panics on any shape.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        clippy::too_many_lines,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn normalize_follows_the_field_rules_for_arbitrary_shapes() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (
+            0_u8..4,
+            0_u8..4,
+            0_u8..4,
+            0_u8..5,
+            0_u8..4,
+            0_u8..4,
+            0_u8..4,
+        );
+        TestRunner::default()
+            .run(
+                &strategy,
+                |(id_k, sec_k, label_k, msg_k, paused_k, ends_k, rem_k)| {
+                    let wrong = |kind: u8, valid: Value| match kind {
+                        0 => valid,
+                        1 => json!(1),
+                        2 => json!(true),
+                        _ => Value::Null,
+                    };
+                    let mut entry = serde_json::Map::new();
+                    entry.insert("id".into(), wrong(id_k, json!("one")));
+                    entry.insert(
+                        "seconds".into(),
+                        match sec_k {
+                            0 => json!(60),
+                            1 => json!("60"),
+                            2 => json!(true),
+                            _ => Value::Null,
+                        },
+                    );
+                    entry.insert("label".into(), wrong(label_k, json!("1m")));
+                    let message = match msg_k {
+                        0 => {
+                            entry.insert("message".into(), json!("tea"));
+                            Some("tea".to_owned())
+                        }
+                        1 | 2 => {
+                            if msg_k == 2 {
+                                entry.insert("message".into(), Value::Null);
+                            }
+                            None
+                        }
+                        _ => {
+                            entry.insert("message".into(), json!(3));
+                            None
+                        }
+                    };
+                    let rejected_message = msg_k > 2;
+                    let paused = match paused_k {
+                        0 => {
+                            entry.insert("paused".into(), json!(true));
+                            true
+                        }
+                        1 => {
+                            entry.insert("paused".into(), json!(false));
+                            false
+                        }
+                        2 => {
+                            entry.insert("paused".into(), json!("yes"));
+                            false
+                        }
+                        _ => {
+                            entry.insert("paused".into(), Value::Null);
+                            false
+                        }
+                    };
+                    let ends_at = match ends_k {
+                        0 => {
+                            entry.insert("endsAt".into(), json!(60_000));
+                            Some(60_000)
+                        }
+                        1 => {
+                            entry.insert("endsAt".into(), json!(-5));
+                            Some(-5)
+                        }
+                        _ => {
+                            entry.insert("endsAt".into(), json!("soon"));
+                            None
+                        }
+                    };
+                    let remaining = match rem_k {
+                        0 => {
+                            entry.insert("remainingMs".into(), json!(7_000));
+                            Some(7_000)
+                        }
+                        1 => {
+                            entry.insert("remainingMs".into(), json!(-5));
+                            Some(0)
+                        }
+                        _ => {
+                            entry.insert("remainingMs".into(), json!(false));
+                            None
+                        }
+                    };
+                    let accepted = id_k == 0
+                        && sec_k == 0
+                        && label_k == 0
+                        && !rejected_message
+                        && if paused {
+                            remaining.is_some()
+                        } else {
+                            ends_at.is_some()
+                        };
+                    let expected = accepted.then(|| Timer {
+                        id: "one".to_owned(),
+                        seconds: 60,
+                        label: "1m".to_owned(),
+                        message,
+                        paused,
+                        ends_at: (!paused).then(|| ends_at.unwrap_or(0)),
+                        paused_ms: paused.then(|| remaining.unwrap_or(0)),
+                    });
+                    prop_assert_eq!(normalize(&Value::Object(entry)), expected);
+                    Ok(())
+                },
+            )
+            .expect("normalize field rules property");
+    }
 }

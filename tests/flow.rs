@@ -974,3 +974,245 @@ fn clean_exit_removes_the_ring() {
 
     drop(helper);
 }
+
+#[test]
+fn decimal_durations_work_from_every_entry() {
+    let root = scratch("decimal-inputs");
+    let mut helper = Helper::start(&root);
+
+    let ops = helper.state(fixture(), json!(null)).call(
+        "panel",
+        "action",
+        json!({ "name": "submit", "args": ["2,19h"] }),
+    );
+    let command = ops
+        .iter()
+        .find(|op| {
+            op["op"] == json!("state_set")
+                && op["key"] == json!("timed.command")
+        })
+        .expect("panel command");
+    assert_eq!(command["value"]["seconds"], json!(7_884));
+
+    let ops = helper.state(fixture(), json!(null)).call(
+        "launcher",
+        "query",
+        json!({ "text": "2.193h wake up" }),
+    );
+    let results = ops
+        .iter()
+        .find(|op| op["op"] == json!("launcher_results"))
+        .expect("launcher results");
+    assert_eq!(results["rows"][0]["id"], json!("start:7895:wake up"));
+
+    let ops = helper.state(fixture(), json!(null)).call(
+        "launcher_global",
+        "query",
+        json!({ "text": "2h2.5m" }),
+    );
+    let results = ops
+        .iter()
+        .find(|op| op["op"] == json!("launcher_results"))
+        .expect("global results");
+    assert_eq!(results["rows"][0]["id"], json!("start:7350:"));
+
+    helper
+        .state(json!({}), json!(null))
+        .call("service", "load", json!({}));
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "ipc",
+        json!({ "event": "start", "payload": "2.193h test" }),
+    );
+    let timers = timers(&ops).expect("ipc timers");
+    assert_eq!(timers[0]["seconds"], json!(7_895));
+    assert_eq!(timers[0]["message"], json!("test"));
+
+    drop(helper);
+}
+
+#[test]
+fn state_channel_keys_are_stable() {
+    let root = scratch("keys");
+    let mut helper = Helper::start(&root);
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "load",
+        json!({ "source": "load" }),
+    );
+    let watch = ops
+        .iter()
+        .find(|op| op["op"] == json!("host_call"))
+        .expect("watch");
+    assert_eq!(watch["path"], json!(["state", "watch"]));
+    assert_eq!(watch["args"][0], json!("timed.command"));
+    assert_eq!(
+        ops.iter()
+            .find(|op| op["op"] == json!("state_set"))
+            .expect("state")["key"],
+        json!("timed.state")
+    );
+    drop(helper);
+}
+
+/// For arbitrary saved lists and later events, finished timers expire
+/// before the event acts (#21), the list commits at most once (#36), and
+/// the notifications are exactly the timers that finished in between.
+#[test]
+#[expect(
+    clippy::excessive_nesting,
+    clippy::too_many_lines,
+    reason = "the property closure branches on generated cases"
+)]
+fn expiry_precedes_any_later_event_for_arbitrary_lists() {
+    use proptest::collection;
+    use proptest::prelude::*;
+    use proptest::test_runner::TestRunner;
+    let entry = (-10_000_i64..300_000, any::<bool>());
+    let strategy = (collection::vec(entry, 0..6), 0_i64..300_000, 0_u8..3);
+    let config = ProptestConfig::with_cases(24);
+    TestRunner::new(config)
+        .run(&strategy, |(entries, advance, kind)| {
+            let root = scratch("service-expiry-property");
+            let mut helper = Helper::start(&root);
+            let saved: Vec<Value> = entries
+                .iter()
+                .enumerate()
+                .map(|(index, (offset, paused))| {
+                    if *paused {
+                        json!({
+                            "id": index.to_string(),
+                            "seconds": 600,
+                            "label": "10m",
+                            "message": format!("m{index}"),
+                            "paused": true,
+                            "remainingMs": (*offset).max(0),
+                        })
+                    } else {
+                        json!({
+                            "id": index.to_string(),
+                            "seconds": 600,
+                            "label": "10m",
+                            "message": format!("m{index}"),
+                            "paused": false,
+                            "endsAt": NOW + *offset,
+                        })
+                    }
+                })
+                .collect();
+            fs::write(
+                root.join("data/timers.json"),
+                json!({ "timers": saved }).to_string(),
+            )
+            .expect("seed");
+            helper.state(json!({}), json!(null)).call(
+                "service",
+                "load",
+                json!({ "source": "load" }),
+            );
+
+            let survivors: Vec<usize> = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, (offset, paused))| *paused || *offset > 0)
+                .map(|(index, _)| index)
+                .collect();
+            let finished: Vec<usize> = survivors
+                .iter()
+                .copied()
+                .filter(|index| {
+                    let (offset, paused) = entries[*index];
+                    !paused && offset <= advance
+                })
+                .collect();
+            let now = NOW.saturating_add(advance);
+            let sequence = now.saturating_add(1_000_000);
+            let command =
+                json!({ "action": "start", "seconds": 60, "n": sequence });
+            let ops = match kind {
+                0 => helper.now(now).call(
+                    "service",
+                    "ipc",
+                    json!({ "event": "list", "payload": "" }),
+                ),
+                1 => helper.now(now).call(
+                    "service",
+                    "host_callback",
+                    json!({ "id": "command", "args": [command] }),
+                ),
+                _ => helper.now(now).call(
+                    "service",
+                    "update",
+                    json!({ "source": "timer" }),
+                ),
+            };
+
+            let expected_commits =
+                usize::from(!finished.is_empty() || kind == 1);
+            let commit_count = ops
+                .iter()
+                .filter(|op| {
+                    op["op"] == json!("state_set")
+                        && op["key"] == json!("timed.state")
+                })
+                .count();
+            prop_assert_eq!(commit_count, expected_commits);
+            let intervals = ops
+                .iter()
+                .filter(|op| op["op"] == json!("set_interval"))
+                .count();
+            prop_assert!(intervals <= 1);
+
+            let mut bodies: Vec<String> = ops
+                .iter()
+                .filter(|op| op["op"] == json!("notify"))
+                .filter_map(|op| op["body"].as_str().map(str::to_owned))
+                .collect();
+            bodies.sort();
+            let mut expected_bodies: Vec<String> =
+                finished.iter().map(|index| format!("m{index}")).collect();
+            expected_bodies.sort();
+            prop_assert_eq!(bodies, expected_bodies);
+
+            if expected_commits == 1 {
+                let published = timers(&ops).expect("published");
+                let mut ids: Vec<String> = published
+                    .as_array()
+                    .expect("timers")
+                    .iter()
+                    .filter_map(|timer| timer["id"].as_str().map(str::to_owned))
+                    .collect();
+                ids.sort();
+                let mut expected_ids: Vec<String> = Vec::new();
+                for index in
+                    survivors.iter().filter(|index| !finished.contains(index))
+                {
+                    expected_ids.push(index.to_string());
+                }
+                if kind == 1 {
+                    expected_ids.push(sequence.to_string());
+                }
+                expected_ids.sort();
+                prop_assert_eq!(ids, expected_ids);
+            }
+            if kind == 1 && !finished.is_empty() {
+                let notify_at = ops
+                    .iter()
+                    .position(|op| op["op"] == json!("notify"))
+                    .expect("expiry notification");
+                let started_at = ops
+                    .iter()
+                    .position(|op| {
+                        op["message"]
+                            == json!(format!(
+                                "timed: started {sequence} for 1m"
+                            ))
+                    })
+                    .expect("new timer log");
+                prop_assert!(notify_at < started_at);
+            }
+            drop(helper);
+            Ok(())
+        })
+        .expect("expiry property");
+}

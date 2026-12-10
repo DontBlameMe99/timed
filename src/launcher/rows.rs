@@ -397,4 +397,63 @@ mod tests {
                 .contains("changed")
         );
     }
+
+    /// The start row and activation must agree on every query (#25, #37):
+    /// what the row promises to start is what activating it starts.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn start_rows_round_trip_through_activate() {
+        use proptest::collection;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let piece = prop::sample::select(vec![
+            "1", "h", "5m", ".5h", "2,5m", " ", "walk", "a:b", "x",
+        ]);
+        let strategy = collection::vec(piece, 0..6);
+        TestRunner::default()
+            .run(&strategy, |pieces| {
+                let query: String = pieces.concat();
+                let ctx = test_context::context(
+                    "query",
+                    json!({}),
+                    json!({}),
+                    json!({}),
+                );
+                let row = start_row(&ctx, &query);
+                let id = row["id"].as_str().expect("row id");
+                match duration::split(&query) {
+                    None => prop_assert_eq!(id, "invalid"),
+                    Some((seconds, message)) => {
+                        prop_assert_eq!(
+                            id,
+                            &format!(
+                                "start:{seconds}:{}",
+                                message.clone().unwrap_or_default()
+                            )
+                        );
+                        let ops = super::super::activate(&ctx, id);
+                        prop_assert_eq!(ops.len(), 1);
+                        let value = serde_json::to_value(&ops[0]).expect("op");
+                        prop_assert_eq!(
+                            &value["value"]["seconds"],
+                            &json!(seconds)
+                        );
+                        match &message {
+                            None => prop_assert!(
+                                value["value"].get("message").is_none()
+                            ),
+                            Some(text) => prop_assert_eq!(
+                                &value["value"]["message"],
+                                &json!(text)
+                            ),
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .expect("start row round trip property");
+    }
 }

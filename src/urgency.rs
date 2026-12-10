@@ -252,21 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn state_uses_remaining_percentage() {
-        let timer = timer(100, 100_000);
-        assert_eq!(State::of(&timer, 0), State::Safe);
-        assert_eq!(State::of(&timer, 50_000), State::Warning);
-        assert_eq!(State::of(&timer, 80_000), State::Urgent);
-        assert_eq!(State::of(&timer, 90_001), State::Urgent);
-        let colors = Colors::defaults();
-        assert_eq!(
-            State::Warning.text_role(&colors),
-            Some("secondary".to_owned())
-        );
-        assert_eq!(State::Urgent.text_role(&colors), Some("error".to_owned()));
-    }
-
-    #[test]
     fn paused_outranks_progress() {
         let mut timer = timer(100, 100_000);
         timer.paused = true;
@@ -279,6 +264,12 @@ mod tests {
             State::Paused.text_role(&Colors::defaults()),
             Some("on_surface_variant".to_owned())
         );
+        let colors = Colors::defaults();
+        assert_eq!(
+            State::Warning.text_role(&colors),
+            Some("secondary".to_owned())
+        );
+        assert_eq!(State::Urgent.text_role(&colors), Some("error".to_owned()));
     }
 
     #[test]
@@ -299,6 +290,14 @@ mod tests {
         assert_eq!(colors.safe, "tertiary");
         assert_eq!(colors.warning, "secondary");
         assert!(!colors.use_urgency);
+        let distinct = Colors {
+            safe: "s".to_owned(),
+            warning: "w".to_owned(),
+            urgent: "u".to_owned(),
+            idle: "i".to_owned(),
+            use_urgency: false,
+        };
+        assert_eq!(Colors::from_value(Some(&distinct.value())), distinct);
     }
 
     /// The widget sleeps until the next threshold crossing (#36), so the

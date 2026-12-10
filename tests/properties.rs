@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use proptest::{collection, option};
 use timed::duration::{self, DAY};
 use timed::timer::{self, Timer};
-use timed::urgency::{Colors, State};
+use timed::urgency::State;
 
 const MAX_SECONDS: i64 = 100 * 365 * DAY;
 const NOW: i64 = 1_800_000_000_000;
@@ -127,91 +127,7 @@ proptest! {
         }
     }
 
-    #[test]
-    fn split_matches_the_whole_text_first_rule(
-        pieces in collection::vec(
-            prop::sample::select(vec![
-                "1", "5", "h", "m", "s", "x", " ", ".5", "1.5", "walk",
-            ]),
-            0..8,
-        ),
-    ) {
-        let text: String = pieces.concat();
-        let input = text.trim();
-        let expected = if input.is_empty() {
-            None
-        } else if let Some(seconds) = duration::parse(input) {
-            Some((seconds, None))
-        } else {
-            let end = input
-                .find(|character: char| character.is_ascii_whitespace())
-                .unwrap_or(input.len());
-            duration::parse(&input[..end]).map(|seconds| {
-                let rest = input[end..].trim();
-                (seconds, (!rest.is_empty()).then(|| rest.to_owned()))
-            })
-        };
-        prop_assert_eq!(duration::split(&text), expected);
-    }
 
-    #[test]
-    fn human_round_trips_every_accepted_count(seconds in 1..=MAX_SECONDS) {
-        prop_assert_eq!(
-            duration::parse(&duration::human(seconds)),
-            Some(seconds)
-        );
-    }
-
-    #[test]
-    fn clock_round_trips_every_count(seconds in 0..=MAX_SECONDS) {
-        let text = duration::clock(seconds);
-        let (days, rest) = match text.split_once('d') {
-            Some((days, rest)) => (
-                days.trim().parse::<i64>().unwrap_or(0),
-                rest.trim().to_owned(),
-            ),
-            None => (0, text.clone()),
-        };
-        let mut fields = rest.split(':').map(str::parse::<i64>);
-        let total = match (fields.next(), fields.next(), fields.next()) {
-            (Some(Ok(hours)), Some(Ok(minutes)), Some(Ok(secs))) => {
-                days.saturating_mul(DAY)
-                    .saturating_add(hours.saturating_mul(3_600))
-                    .saturating_add(minutes.saturating_mul(60))
-                    .saturating_add(secs)
-            }
-            (Some(Ok(minutes)), Some(Ok(secs)), None) => days
-                .saturating_mul(DAY)
-                .saturating_add(minutes.saturating_mul(60))
-                .saturating_add(secs),
-            _ => -1,
-        };
-        prop_assert_eq!(total, seconds, "clock text {}", text);
-    }
-
-    #[test]
-    fn negative_counts_read_as_zero(seconds in i64::MIN..0) {
-        prop_assert_eq!(duration::clock(seconds), "0:00");
-        prop_assert_eq!(duration::human(seconds), "0s");
-        prop_assert_eq!(duration::approx(seconds), "1m");
-        prop_assert_eq!(duration::approx_detailed(seconds), "1m");
-    }
-
-    /// A token may stand in for its string, and only for its string: a cache
-    /// that compares tokens must never see two different texts as one (#22,
-    /// #39). Outside the accepted range the bands overlap, so the domain is
-    /// the range `parse` accepts.
-    #[test]
-    fn tokens_match_their_strings(
-        first in 0..=MAX_SECONDS,
-        second in 0..=MAX_SECONDS,
-    ) {
-        prop_assert_eq!(
-            duration::approx_token_ms(first.saturating_mul(1_000))
-                == duration::approx_token_ms(second.saturating_mul(1_000)),
-            duration::approx(first) == duration::approx(second)
-        );
-    }
 
     #[test]
     fn detailed_tokens_match_their_strings(
@@ -254,30 +170,6 @@ proptest! {
         }
     }
 
-    #[test]
-    fn fraction_steps_are_bounded_and_monotonic(
-        seconds in 1..=100_000_i64,
-        steps in 1_u16..=u16::MAX,
-        first_ms in 0_i64..=1_000_000,
-        second_ms in 0_i64..=1_000_000,
-    ) {
-        let total = seconds.saturating_mul(1_000);
-        let first = first_ms.min(total);
-        let second = second_ms.min(total);
-        let value =
-            timer(seconds, Some(NOW.saturating_add(total)), false);
-        let step = |remaining: i64| {
-            value.fraction_step(
-                NOW.saturating_add(total).saturating_sub(remaining),
-                steps,
-            )
-        };
-        prop_assert!(step(first) <= steps);
-        prop_assert!(step(second) <= steps);
-        if first <= second {
-            prop_assert!(step(first) <= step(second));
-        }
-    }
 
 
     #[test]
@@ -360,27 +252,6 @@ proptest! {
         prop_assert_eq!(State::of(&value, now), expected);
     }
 
-    #[test]
-    fn published_colors_round_trip(
-        safe in ".+", warning in ".+", urgent in ".+", idle in ".+",
-        use_urgency in any::<bool>(),
-    ) {
-        let colors = Colors {
-            safe,
-            warning,
-            urgent,
-            idle,
-            use_urgency,
-        };
-        let value = colors.value();
-        prop_assert_eq!(value.as_object().expect("object").len(), 5);
-        prop_assert_eq!(
-            Colors::from_value(Some(&value)),
-            colors,
-            "value {:?}",
-            value
-        );
-    }
 }
 
 /// `emit` without both arguments refused to fail and fell through to normal

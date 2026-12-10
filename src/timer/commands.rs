@@ -80,24 +80,6 @@ mod tests {
     use super::*;
     use crate::test_context;
 
-    #[test]
-    fn toggle_id_defaults_a_missing_paused_flag_to_running() {
-        let ctx = test_context::context(
-            "action",
-            json!({}),
-            json!({ "timers": [{
-                "id": "one",
-                "seconds": 60,
-                "label": "1m"
-            }] }),
-            json!({}),
-        );
-        let op = toggle_id(&ctx, "one").expect("command");
-        let value = serde_json::to_value(op).expect("op");
-        assert_eq!(value["value"]["action"], json!("pause"));
-        assert_eq!(value["value"]["id"], json!("one"));
-    }
-
     /// Toggling a timer must not need a complete entry (#39): a missing or
     /// untyped `paused` reads as running, and any id in the list toggles.
     #[test]

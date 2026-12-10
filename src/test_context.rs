@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use noctalia_rs::{Context, Parts};
+use noctalia_rs::Context;
+use noctalia_rs::compat::Parts;
 use serde_json::{Value, json};
 
 use crate::timer::Timer;

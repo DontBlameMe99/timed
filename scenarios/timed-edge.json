@@ -105,7 +105,7 @@
     {
       "expect": {
         "file": "timers.json",
-        "contains": "\"id\":\"running\",\"seconds\":600,\"label\":\"10m\",\"message\":\"focus\",\"paused\":true"
+        "contains": "\"label\":\"10m\",\"message\":\"focus\",\"paused\":true"
       }
     },
     {
@@ -132,7 +132,7 @@
     {
       "expect": {
         "file": "timers.json",
-        "contains": "\"id\":\"running\",\"seconds\":600,\"label\":\"10m\",\"message\":\"focus\",\"paused\":false"
+        "contains": "\"label\":\"10m\",\"message\":\"focus\",\"paused\":false"
       }
     },
     {

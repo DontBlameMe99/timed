@@ -84,15 +84,8 @@ fn normalize(saved: &Value) -> Option<Timer> {
     };
     let paused = saved.get("paused").and_then(Value::as_bool) == Some(true);
 
-    let mut timer = Timer {
-        id,
-        seconds,
-        label,
-        message,
-        paused,
-        ends_at: None,
-        remaining_ms: None,
-    };
+    let mut timer = Timer::new(id, seconds, label, message, None);
+    timer.paused = paused;
     if paused {
         let remaining = saved.get("remainingMs")?.as_i64()?;
         if remaining > MAX_SECONDS.saturating_mul(1_000) {

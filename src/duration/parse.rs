@@ -5,34 +5,38 @@
 
 use super::{DAY, HOUR, MAX_SECONDS, MINUTE, YEAR};
 
-/// A number scaled by `FRACTION_SCALE`, so eighteen decimals fit exactly.
-struct Number {
-    scaled: i128,
-}
+/// The units, largest first. A number without a unit takes the next smaller
+/// one, and a lone number means minutes. Values are scaled by
+/// `FRACTION_SCALE`, so eighteen decimals fit exactly.
+const UNITS: [(char, i64); 5] = [
+    ('y', YEAR),
+    ('d', DAY),
+    ('h', HOUR),
+    ('m', MINUTE),
+    ('s', 1),
+];
 
 const FRACTION_SCALE: i128 = 1_000_000_000_000_000_000;
 const HALF_SCALE: i128 = 500_000_000_000_000_000;
 
-const fn unit_seconds(unit: char) -> Option<i64> {
-    match unit {
-        'y' => Some(YEAR),
-        'd' => Some(DAY),
-        'h' => Some(HOUR),
-        'm' => Some(MINUTE),
-        's' => Some(1),
-        _ => None,
-    }
+fn unit_seconds(unit: char) -> Option<i64> {
+    UNITS
+        .iter()
+        .find(|(name, _)| *name == unit)
+        .map(|(_, seconds)| *seconds)
 }
 
 /// The unit a bare number takes after `unit`: the next smaller one.
-const fn next_unit(unit: char) -> Option<char> {
-    match unit {
-        'y' => Some('d'),
-        'd' => Some('h'),
-        'h' => Some('m'),
-        'm' => Some('s'),
-        _ => None,
+fn next_unit(unit: char) -> Option<char> {
+    let index = UNITS.iter().position(|(name, _)| *name == unit)?;
+    UNITS.get(index.saturating_add(1)).map(|(name, _)| *name)
+}
+
+fn skip_whitespace(bytes: &[u8], mut index: usize) -> usize {
+    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+        index = index.saturating_add(1);
     }
+    index
 }
 
 #[must_use]
@@ -49,9 +53,8 @@ pub fn parse(input: &str) -> Option<i64> {
         let value = read_number(bytes, &mut index)?;
         let (unit, next) = unit_after_number(bytes, index, last)?;
         index = next;
-        total = total.checked_add(
-            value.scaled.checked_mul(i128::from(unit_seconds(unit)?))?,
-        )?;
+        total = total
+            .checked_add(value.checked_mul(i128::from(unit_seconds(unit)?))?)?;
         last = Some(unit);
     }
 
@@ -95,10 +98,7 @@ fn continues_duration(text: &str) -> bool {
     text.as_bytes().first().copied().is_some_and(|byte| {
         byte.is_ascii_digit()
             || is_separator(byte)
-            || matches!(
-                byte.to_ascii_lowercase(),
-                b'y' | b'd' | b'h' | b'm' | b's'
-            )
+            || unit_seconds(byte.to_ascii_lowercase() as char).is_some()
     })
 }
 
@@ -124,7 +124,7 @@ fn unit_after_number(
     Some((implicit, index))
 }
 
-fn read_number(bytes: &[u8], index: &mut usize) -> Option<Number> {
+fn read_number(bytes: &[u8], index: &mut usize) -> Option<i128> {
     let mut whole: i128 = 0;
     let mut seen = false;
     while let Some(&byte) = bytes.get(*index) {
@@ -153,11 +153,9 @@ fn read_number(bytes: &[u8], index: &mut usize) -> Option<Number> {
         (0, FRACTION_SCALE)
     };
 
-    Some(Number {
-        scaled: whole
-            .checked_mul(FRACTION_SCALE)?
-            .checked_add(fraction.checked_mul(factor)?)?,
-    })
+    whole
+        .checked_mul(FRACTION_SCALE)?
+        .checked_add(fraction.checked_mul(factor)?)
 }
 
 /// Reads up to eighteen decimals as a fraction of a unit, with the factor that
@@ -189,10 +187,7 @@ fn read_fraction(bytes: &[u8], index: &mut usize) -> Option<(i128, i128)> {
 }
 
 fn unit_at(bytes: &[u8], index: usize) -> Option<(char, usize)> {
-    let mut at = index;
-    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-        at = at.saturating_add(1);
-    }
+    let at = skip_whitespace(bytes, index);
     let byte = *bytes.get(at)?;
     let unit = byte.to_ascii_lowercase() as char;
     unit_seconds(unit).map(|_| (unit, at.saturating_add(1)))

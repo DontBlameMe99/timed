@@ -99,38 +99,54 @@ fn count_text(ctx: &Context, count: usize) -> String {
     )
 }
 
+/// One launcher row. The start hint adds its `query` field after building.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field a launcher row shows"
+)]
+fn row(id: &str, title: &str, subtitle: &str, glyph: &str) -> Value {
+    json!({
+        "id": id,
+        "title": title,
+        "subtitle": subtitle,
+        "glyph": glyph,
+    })
+}
 /// Shown when a filter matches no timer, so the list is never blank.
 fn empty_row(ctx: &Context) -> Value {
-    json!({
-        "id": "empty",
-        "title": tr(ctx, "launcher.no_matching", &[]),
-        "subtitle": tr(ctx, "launcher.hint", &[]),
-        "glyph": "clock",
-    })
+    row(
+        "empty",
+        &tr(ctx, "launcher.no_matching", &[]),
+        &tr(ctx, "launcher.hint", &[]),
+        "clock",
+    )
 }
 
 /// Shown for an empty query: there is nothing to list, so the row explains how
 /// to start a timer.
 fn start_hint_row(ctx: &Context) -> Value {
-    json!({
-        "id": "new",
-        "title": tr(ctx, "launcher.start_new", &[]),
-        "subtitle": tr(ctx, "launcher.hint", &[]),
-        "glyph": "plus",
-        "query": " ",
-    })
+    let mut hint = row(
+        "new",
+        &tr(ctx, "launcher.start_new", &[]),
+        &tr(ctx, "launcher.hint", &[]),
+        "plus",
+    );
+    if let Some(map) = hint.as_object_mut() {
+        map.insert("query".to_owned(), json!(" "));
+    }
+    hint
 }
 
 /// The row that starts the timer the query describes, or the one that says the
 /// query is not a duration.
 pub(super) fn start_row(ctx: &Context, query: &str) -> Value {
     let Some((seconds, message)) = duration::split(query) else {
-        return json!({
-            "id": "invalid",
-            "title": tr(ctx, "launcher.invalid", &[]),
-            "subtitle": tr(ctx, "launcher.hint", &[]),
-            "glyph": "alert-triangle",
-        });
+        return row(
+            "invalid",
+            &tr(ctx, "launcher.invalid", &[]),
+            &tr(ctx, "launcher.hint", &[]),
+            "alert-triangle",
+        );
     };
     let label = duration::human(seconds);
     let subtitle = message.as_ref().map_or_else(
@@ -143,12 +159,12 @@ pub(super) fn start_row(ctx: &Context, query: &str) -> Value {
             )
         },
     );
-    json!({
-        "id": format!("start:{seconds}:{}", message.unwrap_or_default()),
-        "title": tr(ctx, "launcher.start", &[("time", label)]),
-        "subtitle": subtitle,
-        "glyph": "clock",
-    })
+    row(
+        &format!("start:{seconds}:{}", message.unwrap_or_default()),
+        &tr(ctx, "launcher.start", &[("time", label)]),
+        &subtitle,
+        "clock",
+    )
 }
 
 /// One timer's row for one verb, saying when the timer ends or, while paused,
@@ -178,12 +194,16 @@ fn action_row(ctx: &Context, action: &Action<'_>, clock: &Clock) -> Value {
         "stop" | "stop-all" => "player-stop",
         _ => "clock",
     };
-    json!({
-        "id": format!("{}:{}", action.name, timer.id),
-        "title": format!("{} {}", tr(ctx, &format!("launcher.{}", action.name), &[]), title(ctx, timer)),
-        "subtitle": subtitle,
-        "glyph": glyph,
-    })
+    row(
+        &format!("{}:{}", action.name, timer.id),
+        &format!(
+            "{} {}",
+            tr(ctx, &format!("launcher.{}", action.name), &[]),
+            title(ctx, timer)
+        ),
+        &subtitle,
+        glyph,
+    )
 }
 
 /// Records the values a row's time text is built from, so a redraw can tell
@@ -196,7 +216,6 @@ fn record_time_tokens(
     now: i64,
     tokens: &mut Vec<(u64, bool)>,
 ) {
-    tokens.clear();
     for timer in timers {
         let remaining = timer.remaining_ms(now);
         let long = remaining > duration::WITHIN_A_DAY_MS;
@@ -286,12 +305,12 @@ pub(super) fn rows(
             if total == 0 {
                 vec![empty_row(ctx)]
             } else {
-                vec![json!({
-                    "id": "stop-all",
-                    "title": tr(ctx, "launcher.stop_all", &[]),
-                    "subtitle": count_text(ctx, total),
-                    "glyph": "player-stop",
-                })]
+                vec![row(
+                    "stop-all",
+                    &tr(ctx, "launcher.stop_all", &[]),
+                    &count_text(ctx, total),
+                    "player-stop",
+                )]
             }
         }
         _ => vec![start_row(ctx, query)],
@@ -306,8 +325,7 @@ mod tests {
 
     #[test]
     fn start_row_reports_duration_and_message() {
-        let ctx =
-            test_context::context("query", json!({}), json!({}), json!({}));
+        let ctx = test_context::empty("query");
         let row = start_row(&ctx, "1h5 wake up");
         assert_eq!(row["id"], json!("start:3900:wake up"));
         assert_eq!(row["title"], json!("Start timer 1h 5m"));
@@ -318,8 +336,7 @@ mod tests {
     #[test]
     fn rows_cover_every_query() {
         let mut launcher = Launcher::new();
-        let ctx =
-            test_context::context("query", json!({}), json!({}), json!({}));
+        let ctx = test_context::empty("query");
         assert_eq!(rows(&ctx, "", &mut launcher.cache)[0]["id"], json!("new"));
         assert_eq!(
             rows(&ctx, "pause", &mut launcher.cache)[0]["id"],

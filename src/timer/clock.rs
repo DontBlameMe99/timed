@@ -56,18 +56,16 @@ pub struct Clock {
 impl Clock {
     #[must_use]
     pub fn read(ctx: &Context) -> Self {
+        let setting = |key: &str| {
+            ctx.setting(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
         Self {
             now: ctx.now_ms,
-            time: ctx
-                .setting("shell.time_format")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            date: ctx
-                .setting("shell.date_format")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+            time: setting("shell.time_format"),
+            date: setting("shell.date_format"),
         }
     }
 }

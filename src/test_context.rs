@@ -42,3 +42,8 @@ pub fn context(
         crate::build_plugin().translations_value(),
     )
 }
+
+/// A context with empty config, state, and host.
+pub fn empty(event: &str) -> Context {
+    context(event, json!({}), json!({}), json!({}))
+}

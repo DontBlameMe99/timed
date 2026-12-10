@@ -101,8 +101,9 @@ pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         STATE_KEY,
         serde_json::to_value(&list).unwrap_or(Value::Null),
     ));
-    // A new timer asks for a synchronous write: it is the change a crash
-    // must not lose, and the one a burst debounce would strand in memory.
+    // A creation or a removal asks for a synchronous write: those are the
+    // changes a crash must not lose, and the ones a burst debounce would
+    // strand in memory.
     let sync = mem::take(&mut service.sync_write);
     let Ok(encoded) = serde_json::to_string(&list) else {
         return;

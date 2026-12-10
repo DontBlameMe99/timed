@@ -381,6 +381,39 @@ fn service_exit_persists_an_expiry_handled_in_the_same_pass() {
 }
 
 #[test]
+fn service_stop_persists_synchronously_inside_the_write_window() {
+    let root = scratch("service-stop-sync");
+    let mut helper = Helper::start(&root);
+    helper.call("service", "load", json!({ "source": "load" }));
+
+    let start = json!({
+        "action": "start",
+        "seconds": 300,
+        "message": "tea",
+        "n": NOW
+    });
+    helper.state(json!({}), json!(null)).call(
+        "service",
+        "host_callback",
+        json!({ "id": "command", "args": [start] }),
+    );
+
+    // A removal inside the debounce window still writes now: shutdown may
+    // end the process before the exit flush or the next event.
+    let stop_all = json!({ "action": "stop-all", "n": NOW + 1 });
+    helper.state(json!({}), json!(null)).call(
+        "service",
+        "host_callback",
+        json!({ "id": "command", "args": [stop_all] }),
+    );
+    let saved: Value = serde_json::from_str(
+        &fs::read_to_string(root.join("data/timers.json")).expect("saved"),
+    )
+    .expect("json");
+    assert_eq!(saved["timers"], json!([]));
+}
+
+#[test]
 fn service_load_applies_the_command_snapshot_without_queries() {
     let root = scratch("service-command-snapshot");
     let mut helper = Helper::start(&root);

@@ -44,7 +44,14 @@ impl Change {
 fn stop_by_id(service: &mut Service, id: &str) -> bool {
     let before = service.timers.len();
     service.timers.retain(|timer| timer.id != id);
-    service.timers.len() != before
+    let changed = service.timers.len() != before;
+    if changed {
+        // A removal writes synchronously like a creation does: the exit
+        // flush may never run before the host ends the process, and a
+        // deferred removal would resurrect the timer on restart.
+        service.sync_write = true;
+    }
+    changed
 }
 
 fn pause_by_id(ctx: &Context, service: &mut Service, id: &str) -> bool {
@@ -84,6 +91,9 @@ fn resume_by_id(ctx: &Context, service: &mut Service, id: &str) -> bool {
 fn stop_all(service: &mut Service) -> bool {
     let had_timers = !service.timers.is_empty();
     service.timers.clear();
+    if had_timers {
+        service.sync_write = true;
+    }
     had_timers
 }
 

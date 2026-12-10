@@ -151,6 +151,8 @@ fn expire(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) -> bool {
     }
 
     let finished: Vec<Timer> = service.timers.drain(..live).collect();
+    // A removal writes synchronously, like a stop does (see stop_by_id).
+    service.sync_write = true;
     for timer in &finished {
         notify_finished(ctx, timer, ops);
         ops.push(Op::log(format!("timed: finished {}", timer.id)));

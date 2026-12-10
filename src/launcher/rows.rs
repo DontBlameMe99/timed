@@ -312,14 +312,7 @@ mod tests {
         assert_eq!(row["id"], json!("start:3900:wake up"));
         assert_eq!(row["title"], json!("Start timer 1h 5m"));
         assert_eq!(row["subtitle"], json!("1h 5m - wake up"));
-    }
-
-    #[test]
-    fn start_row_reports_invalid_input() {
-        let ctx =
-            test_context::context("query", json!({}), json!({}), json!({}));
-        let row = start_row(&ctx, "nope");
-        assert_eq!(row["id"], json!("invalid"));
+        assert_eq!(start_row(&ctx, "nope")["id"], json!("invalid"));
     }
 
     #[test]

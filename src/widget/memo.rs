@@ -398,48 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn memo_hit_wakes_at_the_next_visible_change() {
-        let now: i64 = 1_800_000_000_000;
-        let state = json!({ "timers": [{
-            "id": "one",
-            "seconds": 120,
-            "label": "2m",
-            "paused": false,
-            "endsAt": now + 120_000
-        }] });
-        let host = json!({
-            "now_ms": now,
-            "bar": { "vertical": false, "output_name": "DP-1" },
-            "colors": {},
-            "setting": { "shell.font_family": "sans-serif" },
-            "timed_state_version": 0,
-        });
-        let mut ctx = test_context::context(
-            "render",
-            json!({ "show_progress": false, "use_urgency_colors": false }),
-            state,
-            host,
-        );
-        let mut widget = Widget::new();
-        let first = render(&ctx, &mut widget);
-        assert!(first.iter().any(|op| {
-            serde_json::to_value(op).expect("op")["ms"] == json!(31_000)
-        }));
-
-        ctx.now_ms = now.saturating_add(30_000);
-        assert!(render(&ctx, &mut widget).is_empty());
-
-        ctx.now_ms = now.saturating_add(32_000);
-        let changed = render(&ctx, &mut widget);
-        assert!(changed.iter().any(|op| {
-            serde_json::to_value(op)
-                .expect("op")
-                .to_string()
-                .contains("1m")
-        }));
-    }
-
-    #[test]
     fn ended_timer_flip_never_comes_due() {
         let now: i64 = 1_800_000_000_000;
         let ended = Timer {

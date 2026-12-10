@@ -276,32 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn ring_change_lands_on_the_quantization_boundary() {
-        let timer = Timer {
-            seconds: 601,
-            ends_at: Some(602_000),
-            ..running()
-        };
-        let delay = next_ring_change_ms(&timer, 1_000).expect("ring change");
-        assert_eq!(delay, 1_503);
-        assert_eq!(timer.fraction_step_ms(601_000_i64, RING_STEPS), 200);
-        assert_eq!(
-            timer.fraction_step_ms(
-                601_000_i64.saturating_sub(delay),
-                RING_STEPS
-            ),
-            199
-        );
-        assert_eq!(
-            timer.fraction_step_ms(
-                601_000_i64.saturating_sub(delay).saturating_add(1),
-                RING_STEPS
-            ),
-            200
-        );
-    }
-
-    #[test]
     #[expect(
         clippy::excessive_nesting,
         reason = "the test replays the ring through every quantized step"

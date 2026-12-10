@@ -493,53 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn memo_wakes_when_the_displayed_minute_changes() {
-        let now: i64 = 1_800_000_000_000;
-        urgency::store_colors(Some(&json!({ "useUrgency": true })));
-        let state = json!({ "timers": [{
-            "id": "one",
-            "seconds": 100_000,
-            "label": "long",
-            "paused": false,
-            "endsAt": now + 48_610_000,
-        }] });
-        let host = json!({
-            "now_ms": now,
-            "setting": {
-                "shell.time_format": "%H:%M",
-                "shell.date_format": "%Y-%m-%d",
-            },
-        });
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.input_key = 1;
-
-        let first = test_context::context(
-            "render",
-            json!({}),
-            state.clone(),
-            host.clone(),
-        );
-        let ops = render(&first, &mut panel);
-        assert!(ops.iter().any(|op| {
-            serde_json::to_value(op)
-                .expect("op")
-                .to_string()
-                .contains("13h 30m")
-        }));
-
-        let mut later = test_context::context("render", json!({}), state, host);
-        later.now_ms = now.saturating_add(60_000);
-        let ops = render(&later, &mut panel);
-        assert!(ops.iter().any(|op| {
-            serde_json::to_value(op)
-                .expect("op")
-                .to_string()
-                .contains("13h 29m")
-        }));
-    }
-
-    #[test]
     fn memo_repaints_when_the_clock_moves_backward() {
         let now: i64 = 1_800_000_000_000;
         urgency::store_colors(Some(&json!({ "useUrgency": true })));

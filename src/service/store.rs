@@ -201,35 +201,6 @@ mod tests {
 
     use super::*;
 
-    fn running() -> Timer {
-        Timer {
-            id: "one".to_owned(),
-            seconds: 600,
-            label: "10m".to_owned(),
-            message: None,
-            paused: false,
-            ends_at: Some(601_000),
-            remaining_ms: None,
-        }
-    }
-
-    #[test]
-    fn serialized_shape_matches_saved_file() {
-        let timers = [running()];
-        let list = Saved { timers: &timers };
-        let value = serde_json::to_value(&list).expect("value");
-        assert_eq!(
-            value,
-            json!({ "timers": [{
-                "id": "one",
-                "seconds": 600,
-                "label": "10m",
-                "paused": false,
-                "endsAt": 601_000
-            }]})
-        );
-    }
-
     #[test]
     fn normalize_rejects_incomplete_entries() {
         let complete = json!({

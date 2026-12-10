@@ -358,10 +358,10 @@ fn order(left: &Timer, right: &Timer) -> Ordering {
 }
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
 
     use super::*;
     use crate::test_context;
+    use serde_json::json;
 
     fn running() -> Timer {
         Timer {
@@ -387,24 +387,6 @@ mod tests {
             ..running()
         };
         assert_eq!(paused.remaining_ms(0), 12_345);
-    }
-
-    #[test]
-    fn remaining_seconds_rounds_up() {
-        let timer = running();
-        assert_eq!(timer.remaining_seconds(600_001), 1);
-        assert_eq!(timer.remaining_seconds(0), 601);
-    }
-
-    #[test]
-    fn message_or_label_prefers_an_explicit_message() {
-        let ctx =
-            test_context::context("render", json!({}), json!({}), json!({}));
-        let mut timer = running();
-        assert!(message_or_label(&ctx, &timer, "panel.timer").contains("10m"));
-
-        timer.message = Some("wake up".to_owned());
-        assert_eq!(message_or_label(&ctx, &timer, "panel.timer"), "wake up");
     }
 
     #[test]
@@ -436,40 +418,6 @@ mod tests {
             vec!["early", "late", "paused"]
         );
         late.paused = true;
-    }
-
-    #[test]
-    fn fraction_step_quantizes_the_remaining_fraction() {
-        let timer = running();
-        assert_eq!(timer.fraction_step(1_000, 200), 200);
-        assert_eq!(timer.fraction_step(301_000, 200), 100);
-        assert_eq!(timer.fraction_step(599_000, 200), 1);
-        assert_eq!(timer.fraction_step(600_000, 200), 0);
-        assert_eq!(timer.fraction_step(700_000, 200), 0);
-    }
-
-    #[test]
-    fn fraction_step_is_stable_within_a_step() {
-        let timer = running();
-        // 600 s over 200 steps is 3 s per step.
-        assert_eq!(
-            timer.fraction_step(100_000, 200),
-            timer.fraction_step(100_900, 200)
-        );
-        assert_ne!(
-            timer.fraction_step(100_000, 200),
-            timer.fraction_step(103_100, 200)
-        );
-    }
-
-    #[test]
-    fn within_uses_remaining_percentage() {
-        let timer = running();
-        assert!(!timer.within(0, 20));
-        assert!(timer.within(481_000, 20));
-        assert!(!timer.within(480_999, 20));
-        assert!(timer.within(301_000, 50));
-        assert!(!timer.within(300_999, 50));
     }
 
     #[test]

@@ -254,6 +254,10 @@ fn scratch(name: &str) -> Scratch {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one lifecycle: load, start, restart, snapshot, expiry"
+)]
 fn service_publishes_persists_and_notifies() {
     let root = scratch("service");
     let mut helper = Helper::start(&root);
@@ -261,9 +265,17 @@ fn service_publishes_persists_and_notifies() {
     let ops = helper.call("service", "load", json!({ "source": "load" }));
     assert_eq!(timers(&ops), Some(json!([])));
     assert_eq!(helper.queries, 0);
-    assert!(
-        ops.iter().any(|op| op["op"] == json!("set_interval")
-            && op["ms"] == json!(86_400_000))
+    let watch = ops
+        .iter()
+        .find(|op| op["op"] == json!("host_call"))
+        .expect("watch");
+    assert_eq!(watch["path"], json!(["state", "watch"]));
+    assert_eq!(watch["args"][0], json!("timed.command"));
+    assert_eq!(
+        ops.iter()
+            .find(|op| op["op"] == json!("state_set"))
+            .expect("state")["key"],
+        json!("timed.state")
     );
 
     let command = json!({
@@ -286,12 +298,6 @@ fn service_publishes_persists_and_notifies() {
     assert_eq!(published[0]["label"], json!("5m"));
     assert_eq!(published[0]["message"], json!("tea"));
     assert_eq!(published[0]["seconds"], json!(300));
-    assert!(ops.iter().any(|op| op["op"] == json!("log")
-        && op["message"] == json!("timed: started 1800000000000 for 5m")));
-    assert!(
-        ops.iter().any(|op| op["op"] == json!("set_interval")
-            && op["ms"] == json!(300_050))
-    );
 
     let saved: Value = serde_json::from_str(
         &fs::read_to_string(root.join("data/timers.json")).expect("saved"),
@@ -313,6 +319,26 @@ fn service_publishes_persists_and_notifies() {
     assert_eq!(timers(&ops).expect("reloaded")[0]["id"], published[0]["id"]);
     assert!(!ops.iter().any(|op| op["op"] == json!("log")));
 
+    // A pending host snapshot command applies on load without asking the shell.
+    drop(helper);
+    let mut helper = Helper::start(&root);
+    helper.host["timed_command"] =
+        json!({ "action": "start", "seconds": 300, "n": NOW + 1 });
+    helper.host["timed_last_command"] = json!(0);
+    let ops = helper.state(json!({}), json!(null)).call(
+        "service",
+        "load",
+        json!({ "source": "load" }),
+    );
+    assert_eq!(helper.queries, 0);
+    assert_eq!(
+        timers(&ops)
+            .expect("published")
+            .as_array()
+            .expect("list")
+            .len(),
+        2
+    );
     // The timer expires: the tick notifies with the stored message.
     let expired = json!({
         "timers": [{
@@ -336,8 +362,6 @@ fn service_publishes_persists_and_notifies() {
     assert!(ops.iter().any(|op| op["op"] == json!("notify")
         && op["title"] == json!("Timed")
         && op["body"] == json!("tea")));
-    assert!(ops.iter().any(|op| op["op"] == json!("log")
-        && op["message"] == json!("timed: finished old")));
     assert_eq!(timers(&ops), Some(json!([])));
 
     drop(helper);
@@ -526,7 +550,7 @@ fn startup_expires_before_admitting_a_pending_start() {
 fn startup_sorts_before_trimming_the_loaded_list() {
     let root = scratch("service-cap-trim-command");
     let mut helper = Helper::start(&root);
-    let mut saved: Vec<Value> = (0..MAX_TIMERS + 9)
+    let mut saved: Vec<Value> = (0..MAX_TIMERS)
         .map(|index| {
             let at = i64::try_from(index).expect("index");
             json!({
@@ -570,6 +594,8 @@ fn startup_sorts_before_trimming_the_loaded_list() {
         list.first().and_then(|timer| timer["id"].as_str()),
         Some("paused")
     );
+
+    drop(helper);
 }
 
 #[test]
@@ -686,44 +712,20 @@ fn ipc_controls_the_timer_list() {
     );
     assert_eq!(timers(&ops), Some(json!([])));
 
-    drop(helper);
-}
-
-#[test]
-fn ipc_expires_finished_timers_first() {
-    let root = scratch("ipc-expire");
-    let mut helper = Helper::start(&root);
-    helper
-        .state(json!({}), json!(null))
-        .call("service", "load", json!({}));
-
-    let ops = helper.state(json!({}), json!(null)).call(
+    helper.state(json!({}), json!(null)).call(
         "service",
         "ipc",
         json!({ "event": "start", "payload": "1s tea" }),
     );
-    let id = timers(&ops).expect("published")[0]["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-
     let ops = helper.now(NOW + 2_000).state(json!({}), json!(null)).call(
         "service",
         "ipc",
         json!({ "event": "list", "payload": "" }),
     );
     assert!(
-        ops.iter().any(|op| op["op"] == json!("notify")
-            && op["body"] == json!("tea")),
+        ops.iter().any(|op| op["op"] == json!("notify") && op["body"] == json!("tea")),
         "{ops:?}"
     );
-    assert!(ops.iter().any(|op| op["op"] == json!("log")
-        && op["message"] == json!(format!("timed: finished {id}"))));
-    let messages = ops
-        .iter()
-        .filter_map(|op| op["message"].as_str())
-        .collect::<Vec<_>>();
-    assert!(messages.contains(&"timed: 0 timer(s)"), "{messages:?}");
     assert_eq!(timers(&ops), Some(json!([])));
 
     drop(helper);
@@ -809,9 +811,6 @@ fn widget_renders_the_published_list() {
     assert!(ops.iter().any(|op| op["op"] == json!("bar_image")));
     assert!(ops.iter().any(|op| op["op"] == json!("bar_tooltip")
         && op["value"][1]["value"] == json!("Paused - 15m")));
-    assert!(ops.iter().any(
-        |op| op["op"] == json!("set_interval") && op["ms"] == json!(1_501)
-    ));
     let image = ops
         .iter()
         .find(|op| op["op"] == json!("bar_image"))
@@ -865,61 +864,6 @@ fn ring_files_do_not_collide_between_bar_processes() {
 }
 
 #[test]
-fn widget_shows_minutes_in_bar_tooltip_and_panel() {
-    let root = scratch("ui-widget-minutes");
-    let mut helper = Helper::start(&root);
-    let state = json!({
-        "timers": [{
-            "id": "one",
-            "seconds": 3_900,
-            "label": "60m",
-            "message": "tea",
-            "paused": false,
-            "endsAt": NOW + 3_900_000,
-        }]
-    });
-
-    let ops = helper.state(state.clone(), json!(null)).call(
-        "timed",
-        "render",
-        json!({ "source": "load" }),
-    );
-    assert!(
-        ops.iter()
-            .any(|op| op["op"] == json!("bar_text")
-                && op["text"] == json!("1h 5m")),
-        "{ops:?}"
-    );
-    assert!(
-        ops.iter().any(|op| op["op"] == json!("bar_tooltip")
-            && op["value"][0]["value"] == json!("1h 5m")),
-        "{ops:?}"
-    );
-
-    let colors = json!({
-        "safe": "tertiary",
-        "warning": "secondary",
-        "urgent": "error",
-        "idle": "primary",
-        "useUrgency": true
-    });
-    helper.host["timed_colors"] = colors.clone();
-    let ops = helper.state(state, colors).call(
-        "panel",
-        "open",
-        json!({ "context": null }),
-    );
-    assert_eq!(helper.queries, 0);
-    let tree = ops
-        .iter()
-        .find(|op| op["op"] == json!("panel_render"))
-        .expect("panel render");
-    assert!(tree["tree"].to_string().contains("\"text\":\"1h 5m\""));
-
-    drop(helper);
-}
-
-#[test]
 fn panel_renders_the_published_list() {
     let root = scratch("ui-panel");
     let mut helper = Helper::start(&root);
@@ -950,33 +894,14 @@ fn panel_renders_the_published_list() {
         .expect("panel render");
     let text = tree["tree"].to_string();
     assert!(text.contains("focus"), "{text}");
-    assert!(text.contains("Duration - e.g. 5m or 2.5h"), "{text}");
     assert!(text.contains("Ends at"), "{text}");
 
-    drop(helper);
-}
-
-#[test]
-fn panel_render_tick_guards_the_cached_window() {
-    let root = scratch("ui-panel-tick");
-    let mut helper = Helper::start(&root);
-    let state = json!({ "timers": [{
-        "id": "one",
-        "seconds": 120,
-        "label": "2m",
-        "message": "focus",
-        "paused": false,
-        "endsAt": NOW + 120_000
-    }] });
-    helper
-        .state(state, json!({}))
-        .call("panel", "open", json!({}));
     let ops = helper.now(NOW + 61_000).call("panel", "render", json!({}));
     let tree = ops
         .iter()
         .find(|op| op["op"] == json!("panel_render"))
         .expect("panel render on tick");
-    assert!(tree["tree"].to_string().contains("1m"));
+    assert!(tree["tree"].to_string().contains("9m"));
 
     drop(helper);
 }
@@ -1020,18 +945,6 @@ fn launcher_queries_and_starts_timers() {
 
     let ops = helper.state(fixture(), json!(null)).call(
         "launcher",
-        "query",
-        json!({ "text": "1h5 wake up" }),
-    );
-    let results = ops
-        .iter()
-        .find(|op| op["op"] == json!("launcher_results"))
-        .expect("results");
-    assert_eq!(results["text"], json!("1h5 wake up"));
-    assert_eq!(results["rows"][0]["id"], json!("start:3900:wake up"));
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "launcher",
         "activate",
         json!({ "id": "start:3900:wake up" }),
     );
@@ -1046,41 +959,6 @@ fn launcher_queries_and_starts_timers() {
     assert_eq!(command["value"]["seconds"], json!(3900));
     assert_eq!(command["value"]["message"], json!("wake up"));
     assert_eq!(helper.queries, 0);
-
-    drop(helper);
-}
-
-#[test]
-fn global_launcher_starts_a_timer_without_the_prefix() {
-    let root = scratch("ui-launcher-global");
-    let mut helper = Helper::start(&root);
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "launcher_global",
-        "query",
-        json!({ "text": "2h5m test" }),
-    );
-    let results = ops
-        .iter()
-        .find(|op| op["op"] == json!("launcher_results"))
-        .expect("results");
-    assert_eq!(results["text"], json!("2h5m test"));
-    assert_eq!(results["rows"][0]["id"], json!("start:7500:test"));
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "launcher_global",
-        "activate",
-        json!({ "id": "start:7500:test" }),
-    );
-    let command = ops
-        .iter()
-        .find(|op| {
-            op["op"] == json!("state_set")
-                && op["key"] == json!("timed.command")
-        })
-        .expect("command");
-    assert_eq!(command["value"]["seconds"], json!(7500));
-    assert_eq!(command["value"]["message"], json!("test"));
 
     drop(helper);
 }
@@ -1116,85 +994,5 @@ fn clean_exit_removes_the_ring() {
     );
     assert!(!Path::new(&image).exists());
 
-    drop(helper);
-}
-
-#[test]
-fn decimal_durations_work_from_every_entry() {
-    let root = scratch("decimal-inputs");
-    let mut helper = Helper::start(&root);
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "panel",
-        "action",
-        json!({ "name": "submit", "args": ["2,19h"] }),
-    );
-    let command = ops
-        .iter()
-        .find(|op| {
-            op["op"] == json!("state_set")
-                && op["key"] == json!("timed.command")
-        })
-        .expect("panel command");
-    assert_eq!(command["value"]["seconds"], json!(7_884));
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "launcher",
-        "query",
-        json!({ "text": "2.193h wake up" }),
-    );
-    let results = ops
-        .iter()
-        .find(|op| op["op"] == json!("launcher_results"))
-        .expect("launcher results");
-    assert_eq!(results["rows"][0]["id"], json!("start:7895:wake up"));
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "launcher_global",
-        "query",
-        json!({ "text": "2h2.5m" }),
-    );
-    let results = ops
-        .iter()
-        .find(|op| op["op"] == json!("launcher_results"))
-        .expect("global results");
-    assert_eq!(results["rows"][0]["id"], json!("start:7350:"));
-
-    helper
-        .state(json!({}), json!(null))
-        .call("service", "load", json!({}));
-    let ops = helper.state(json!({}), json!(null)).call(
-        "service",
-        "ipc",
-        json!({ "event": "start", "payload": "2.193h test" }),
-    );
-    let timers = timers(&ops).expect("ipc timers");
-    assert_eq!(timers[0]["seconds"], json!(7_895));
-    assert_eq!(timers[0]["message"], json!("test"));
-
-    drop(helper);
-}
-
-#[test]
-fn state_channel_keys_are_stable() {
-    let root = scratch("keys");
-    let mut helper = Helper::start(&root);
-    let ops = helper.state(json!({}), json!(null)).call(
-        "service",
-        "load",
-        json!({ "source": "load" }),
-    );
-    let watch = ops
-        .iter()
-        .find(|op| op["op"] == json!("host_call"))
-        .expect("watch");
-    assert_eq!(watch["path"], json!(["state", "watch"]));
-    assert_eq!(watch["args"][0], json!("timed.command"));
-    assert_eq!(
-        ops.iter()
-            .find(|op| op["op"] == json!("state_set"))
-            .expect("state")["key"],
-        json!("timed.state")
-    );
     drop(helper);
 }

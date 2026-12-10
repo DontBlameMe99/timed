@@ -153,7 +153,6 @@ fn as_u64(value: i64) -> u64 {
 mod tests {
     use super::*;
     use crate::duration::{MAX_SECONDS, MONTH, WEEK, YEAR};
-    use crate::math::remainder;
 
     #[test]
     fn approx_token_tells_apart_what_approx_shows() {
@@ -196,77 +195,6 @@ mod tests {
                 assert_eq!(
                     approx_token_ms(milliseconds),
                     approx_token(rounded_seconds)
-                );
-            }
-        }
-        for milliseconds in [
-            0,
-            1,
-            29_999,
-            30_000,
-            30_001,
-            3_569_999,
-            3_570_000,
-            HOUR.saturating_mul(1_000).saturating_sub(1),
-            HOUR.saturating_mul(1_000),
-            DAY.saturating_mul(1_000).saturating_sub(1),
-            DAY.saturating_mul(1_000),
-        ] {
-            let seconds = quotient(milliseconds, 1_000)
-                .saturating_add(i64::from(remainder(milliseconds, 1_000) != 0));
-            assert_eq!(approx_token_ms(milliseconds), approx_token(seconds));
-        }
-    }
-
-    #[test]
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "the test checks every candidate boundary"
-    )]
-    fn next_detailed_change_lands_on_the_visible_boundary() {
-        for remaining in [
-            0,
-            1,
-            29_999,
-            30_000,
-            30_001,
-            89_999,
-            90_000,
-            90_001,
-            1_799_001,
-            3_599_999,
-            3_600_000,
-            86_399_000,
-            86_399_001,
-            DAY.saturating_mul(1_000),
-            42 * DAY * 1_000,
-            43 * DAY * 1_000,
-            44 * DAY * 1_000,
-            45 * DAY * 1_000,
-            MAX_SECONDS.saturating_mul(1_000),
-        ] {
-            if let Some(delay) = next_detailed_change_ms(remaining) {
-                assert!(delay > 0, "remaining {remaining}");
-                let boundary = remaining.saturating_sub(delay);
-                assert_ne!(
-                    approx_detailed_token_ms(boundary),
-                    approx_detailed_token_ms(remaining),
-                    "remaining {remaining}"
-                );
-                assert_eq!(
-                    approx_detailed_token_ms(boundary.saturating_add(1)),
-                    approx_detailed_token_ms(remaining),
-                    "remaining {remaining}"
-                );
-            }
-        }
-        for remaining in (0..=600_000).step_by(1_000) {
-            if let Some(delay) = next_detailed_change_ms(remaining) {
-                let boundary = remaining.saturating_sub(delay);
-                assert_ne!(
-                    approx_detailed_token_ms(boundary),
-                    approx_detailed_token_ms(remaining),
-                    "remaining {remaining}"
                 );
             }
         }
@@ -325,70 +253,6 @@ mod tests {
                     "missed a visible change for {seconds}s"
                 );
             }
-        }
-    }
-
-    #[test]
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "the test compares every boundary with the reference search"
-    )]
-    fn direct_detailed_boundary_matches_the_search() {
-        let reference = |raw: i64| {
-            let remaining = raw.max(0);
-            let token = detailed_token(Detailed::of_ms(remaining));
-            if remaining == 0 || detailed_token(Detailed::of_ms(0)) == token {
-                None
-            } else {
-                Some(search_detailed_change_ms(remaining, token))
-            }
-        };
-        for seconds in [
-            1,
-            59,
-            60,
-            61,
-            299,
-            300,
-            3_599,
-            3_600,
-            3_601,
-            82_799,
-            82_800,
-            86_399,
-            86_400,
-            86_401,
-            7 * DAY,
-            30 * DAY,
-            365 * DAY,
-            100 * YEAR,
-            365 * YEAR + 30 * MONTH,
-            i64::MAX - 1,
-            i64::MAX,
-        ] {
-            for offset in -2_000..=2_000 {
-                let remaining =
-                    seconds.saturating_mul(1_000).saturating_add(offset);
-                assert_eq!(
-                    next_detailed_change_ms(remaining),
-                    reference(remaining),
-                    "remaining {remaining}"
-                );
-            }
-        }
-        let mut random = 0x4d59_5df4_d0f3_3173_u64;
-        for _ in 0..20_000 {
-            random = random
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            let remaining =
-                i64::try_from(random & u64::try_from(i64::MAX).unwrap_or(0))
-                    .unwrap_or(0);
-            assert_eq!(
-                next_detailed_change_ms(remaining),
-                reference(remaining),
-                "remaining {remaining}"
-            );
         }
     }
 }

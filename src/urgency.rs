@@ -263,6 +263,12 @@ mod tests {
         assert_eq!(State::of(&timer, 50_000), State::Warning);
         assert_eq!(State::of(&timer, 80_000), State::Urgent);
         assert_eq!(State::of(&timer, 90_001), State::Urgent);
+        let colors = Colors::defaults();
+        assert_eq!(
+            State::Warning.text_role(&colors),
+            Some("secondary".to_owned())
+        );
+        assert_eq!(State::Urgent.text_role(&colors), Some("error".to_owned()));
     }
 
     #[test]
@@ -274,6 +280,10 @@ mod tests {
             State::Paused.role(&Colors::defaults()),
             "on_surface_variant"
         );
+        assert_eq!(
+            State::Paused.text_role(&Colors::defaults()),
+            Some("on_surface_variant".to_owned())
+        );
     }
 
     #[test]
@@ -284,21 +294,6 @@ mod tests {
         };
         assert_eq!(State::Urgent.role(&colors), "tertiary");
         assert_eq!(State::Urgent.text_role(&colors), None);
-    }
-
-    #[test]
-    fn text_role_follows_pause_and_urgency() {
-        let colors = Colors::defaults();
-        assert_eq!(State::Safe.text_role(&colors), None);
-        assert_eq!(
-            State::Warning.text_role(&colors),
-            Some("secondary".to_owned())
-        );
-        assert_eq!(State::Urgent.text_role(&colors), Some("error".to_owned()));
-        assert_eq!(
-            State::Paused.text_role(&colors),
-            Some("on_surface_variant".to_owned())
-        );
     }
 
     #[test]

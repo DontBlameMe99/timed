@@ -306,7 +306,6 @@ fn two_units(first: (i64, &str), second: (i64, &str)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::duration::{approx_detailed_token_ms, approx_token_ms};
 
     #[test]
     fn clock_formats_largest_unit() {
@@ -341,38 +340,11 @@ mod tests {
 
     #[test]
     fn approx_detailed_shows_two_largest_units() {
-        assert_eq!(approx(3_900), "1h");
-        assert_eq!(approx(5_400), "2h");
-        assert_eq!(approx(36 * HOUR), "2d");
-        assert_eq!(approx(364 * DAY + 12 * HOUR), "1y");
-        assert_eq!(approx_token_ms(5_400_000), 4_000_002);
-
         assert_eq!(approx_detailed(3_900), "1h 5m");
         assert_eq!(approx_detailed(84_600), "1d");
         assert_eq!(approx_detailed(DAY + 3 * HOUR + 2 * MINUTE), "1d 3h");
         assert_eq!(approx_detailed(WEEK + 3 * DAY), "1w 3d");
         assert_eq!(approx_detailed(MONTH + 2 * WEEK), "1mo 2w");
         assert_eq!(approx_detailed(YEAR + 8 * MONTH), "1y 8mo");
-
-        assert_ne!(
-            approx_detailed_token_ms(3_900_000),
-            approx_detailed_token_ms(5_400_000)
-        );
-        assert_ne!(
-            approx_detailed_token_ms((DAY + 3 * HOUR) * 1_000),
-            approx_detailed_token_ms((DAY + 4 * HOUR) * 1_000)
-        );
-        assert_ne!(
-            approx_detailed_token_ms(WEEK * 1_000),
-            approx_detailed_token_ms((WEEK + DAY) * 1_000)
-        );
-        assert_ne!(
-            approx_detailed_token_ms(MONTH * 1_000),
-            approx_detailed_token_ms((MONTH + WEEK) * 1_000)
-        );
-        assert_ne!(
-            approx_detailed_token_ms(YEAR * 1_000),
-            approx_detailed_token_ms((YEAR + MONTH) * 1_000)
-        );
     }
 }

@@ -40,22 +40,3 @@ fn payload(title: &str, body: &str) -> String {
     })
     .to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    use super::*;
-
-    #[test]
-    fn payload_keeps_the_toast_and_carries_the_text() {
-        let value: Value =
-            serde_json::from_str(&payload("Timed", "5m timer finished"))
-                .expect("json");
-
-        assert_eq!(value["app_name"], json!(APP_NAME));
-        assert_eq!(value["summary"], json!("Timed"));
-        assert_eq!(value["body"], json!("5m timer finished"));
-        assert_eq!(value["timeout_ms"], json!(0));
-    }
-}

@@ -29,7 +29,8 @@ use std::process;
 use std::sync::Arc;
 use std::time::Instant;
 
-use noctalia_rs::{Context, Op, Parts, Result};
+use noctalia_rs::compat::Parts;
+use noctalia_rs::{Context, Op, Result};
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_800_000_000_000;

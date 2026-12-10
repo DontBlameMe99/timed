@@ -1,22 +1,24 @@
 local function snapshot(event)
+  local get_setting = noctalia.getSetting
+  local get_color = noctalia.getColor
   local fixed = {
     setting = {},
     colors = {},
   }
   if M.entry == "timed" then
     fixed.bar = {
-      vertical = invoke(barWidget, "isVertical"),
-      output_name = invoke(barWidget, "outputName"),
+      vertical = callFn(barWidget and barWidget.isVertical),
+      output_name = callFn(barWidget and barWidget.outputName),
     }
   end
   for _, path in ipairs(SETTING_PATHS) do
-    fixed.setting[path] = invoke(noctalia, "getSetting", path)
+    fixed.setting[path] = callFn(get_setting, path)
   end
   for _, role in ipairs(COLOR_ROLES) do
-    fixed.colors[role] = invoke(noctalia, "getColor", role)
+    fixed.colors[role] = callFn(get_color, role)
   end
   local live = {
-    now_ms = invoke(noctalia, "nowMs") or 0,
+    now_ms = callFn(noctalia.nowMs) or 0,
     timed_state_version = STATE_VERSION,
   }
   if event == "load" or event == "activate" or event == "action"

@@ -215,6 +215,11 @@ fn prune_bridge(source: &str) -> io::Result<String> {
             "the bridge STATE_KEY no longer matches the Rust STATE_KEY",
         ));
     }
+    if !bridge.contains("local function callFn") {
+        return Err(io::Error::other(
+            "the bridge no longer defines callFn, which snapshot.lua calls",
+        ));
+    }
     Ok(bridge)
 }
 

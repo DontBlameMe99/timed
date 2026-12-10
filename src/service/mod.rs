@@ -17,6 +17,7 @@ mod notify;
 mod store;
 
 use std::sync::Mutex;
+use std::time::Instant;
 
 use noctalia_rs::{Context, Op, Result};
 use serde_json::Value;
@@ -26,15 +27,22 @@ use crate::sync::lock;
 use crate::timer::{COMMAND_KEY, Timer, message_or_label, seed_sequence, sort};
 
 use self::commands::{handle_command, ipc};
-use self::store::{load, publish, trim};
+use self::store::{flush, flush_due, load, publish, trim};
 
 const MAX_INTERVAL_MS: i64 = 86_400_000;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "two independent one-shot flags: loaded, and sync-on-next-write"
+)]
 struct Service {
     timers: Vec<Timer>,
     last_command: i64,
     ipc_seq: i64,
     saved: Option<String>,
+    pending: Option<String>,
+    sync_write: bool,
+    last_write: Option<Instant>,
     interval: Option<i64>,
     loaded: bool,
 }
@@ -46,6 +54,9 @@ impl Service {
             last_command: 0,
             ipc_seq: 0,
             saved: None,
+            pending: None,
+            sync_write: false,
+            last_write: None,
             interval: None,
             loaded: false,
         }
@@ -67,6 +78,7 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
         return Ok(ops);
     }
     // A command or IPC event can arrive after an end time but before the tick.
+    flush_due(ctx, &mut service, &mut ops);
     // Expire first so no branch sees a timer that is already finished.
     let expired = expire(ctx, &mut service, &mut ops);
     let mut changed = false;
@@ -89,6 +101,11 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
     }
     if expired || changed {
         commit(ctx, &mut service, &mut ops);
+    }
+    if ctx.event == "exit" {
+        // After the commit above, so an expiry handled in this same pass
+        // lands in the file before the process goes away.
+        flush(ctx, &mut service, &mut ops);
     }
 
     Ok(ops)

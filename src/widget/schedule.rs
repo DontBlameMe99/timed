@@ -11,7 +11,6 @@ use noctalia_rs::Op;
 use super::Widget;
 use super::label::Config;
 use super::ring::RING_STEPS;
-use crate::duration;
 use crate::timer::Timer;
 use crate::urgency;
 
@@ -33,22 +32,23 @@ pub(super) fn set_interval(widget: &mut Widget, ms: i64, ops: &mut Vec<Op>) {
     ops.push(Op::set_interval(ms.unsigned_abs()));
 }
 
-/// Milliseconds until the bar has to be drawn again.
+#[cfg(test)]
+/// The unclamped delay until something drawn can move, or `None` when time
+/// alone cannot move anything (no timer running). The render cache keeps
+/// this as its deadline: before it passes, every drawn token is unchanged.
 #[expect(
     clippy::too_many_arguments,
     reason = "the timer list, display settings, clock, and render mode"
 )]
-pub(super) fn next_interval(
+pub(super) fn raw_delay(
     timers: &[Timer],
     config: &Config,
     now: i64,
     fallback: bool,
-) -> i64 {
-    if timers.is_empty() && config.hide_when_idle {
-        return HIDDEN_INTERVAL_MS;
-    }
+) -> Option<i64> {
+    use crate::duration;
     if !timers.iter().any(|timer| !timer.paused) {
-        return IDLE_INTERVAL_MS;
+        return None;
     }
     let mut delay = HIDDEN_INTERVAL_MS;
     for timer in timers.iter().filter(|timer| !timer.paused) {
@@ -58,6 +58,45 @@ pub(super) fn next_interval(
             delay = delay.min(next);
         }
     }
+    Some(nearest_delay(delay, timers, config, now, fallback))
+}
+
+/// The raw delay from the earliest flip instant a render cache already
+/// recorded, instead of recomputing every timer's next change. The flip
+/// instant is absolute, so subtracting the clock gives the same delay the
+/// [`raw_delay`] loop would find for the timers it covers.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the earliest flip, timer list, display settings, clock, and render mode"
+)]
+pub(super) fn raw_delay_from_earliest(
+    earliest_flip: Option<i64>,
+    timers: &[Timer],
+    config: &Config,
+    now: i64,
+    fallback: bool,
+) -> Option<i64> {
+    if !timers.iter().any(|timer| !timer.paused) {
+        return None;
+    }
+    let delay =
+        earliest_flip.map_or(HIDDEN_INTERVAL_MS, |at| at.saturating_sub(now));
+    Some(nearest_delay(delay, timers, config, now, fallback))
+}
+
+/// Folds the nearest timer's ring step and urgency threshold into a delay
+/// the per-timer changes already narrowed down.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the delay so far, timer list, display settings, clock, and render mode"
+)]
+fn nearest_delay(
+    mut delay: i64,
+    timers: &[Timer],
+    config: &Config,
+    now: i64,
+    fallback: bool,
+) -> i64 {
     if let Some(nearest) = timers.first() {
         let remaining = nearest.remaining_ms(now);
         if config.colors.use_urgency
@@ -73,11 +112,18 @@ pub(super) fn next_interval(
             delay = delay.min(next);
         }
     }
-    delay.clamp(MIN_INTERVAL_MS, HIDDEN_INTERVAL_MS)
+    delay
 }
 
+/// The interval to ask the host for, from the raw delay. The hidden-idle
+/// case never reaches here: its pass asks for the hidden interval directly.
+pub(super) fn select_interval(raw: Option<i64>) -> i64 {
+    raw.map_or(IDLE_INTERVAL_MS, |delay| {
+        delay.clamp(MIN_INTERVAL_MS, HIDDEN_INTERVAL_MS)
+    })
+}
 /// Milliseconds until the nearest timer's ring step changes.
-fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
+pub(super) fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
     timer.next_fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
 }
 
@@ -104,6 +150,24 @@ mod tests {
                 ..Colors::defaults()
             },
         }
+    }
+
+    /// The interval a render pass asks for: the raw delay, clamped, with
+    /// the hidden-idle case handled the way the old combined helper did.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the timer list, settings, clock, and render mode"
+    )]
+    fn next_interval(
+        timers: &[Timer],
+        config: &Config,
+        now: i64,
+        fallback: bool,
+    ) -> i64 {
+        if timers.is_empty() && config.hide_when_idle {
+            return HIDDEN_INTERVAL_MS;
+        }
+        select_interval(raw_delay(timers, config, now, fallback))
     }
 
     #[test]

@@ -168,18 +168,183 @@ pub(crate) fn message_or_label(
         .unwrap_or_else(|| tr(ctx, key, &[("duration", timer.label.clone())]))
 }
 
+/// Reads the published timer list.
+///
+/// The parse mirrors the derived `Deserialize` shape above field by field:
+/// `id` is required, the other fields take their defaults when absent, and
+/// any entry of the wrong shape fails the whole list back to empty. Reading
+/// the host `Value` directly keeps unchanged strings from being cloned twice
+/// the way a `from_value` round trip would.
 #[must_use]
 pub fn list(ctx: &Context) -> Vec<Timer> {
-    ctx.state_value::<Vec<Timer>>("timers").unwrap_or_default()
+    let mut timers = Vec::new();
+    list_into(ctx, &mut timers);
+    timers
 }
 
+/// Replaces `existing` with the published list, reusing the allocations of
+/// entries whose text did not move. A malformed list empties it, exactly as
+/// [`list`] returns an empty list for one.
+pub(crate) fn list_into(ctx: &Context, existing: &mut Vec<Timer>) {
+    let Some(array) = ctx.state.get("timers").and_then(Value::as_array) else {
+        existing.clear();
+        return;
+    };
+    if existing.len() == array.len()
+        && array
+            .iter()
+            .zip(existing.iter_mut())
+            .all(|(value, slot)| update_one(slot, value))
+    {
+        return;
+    }
+    existing.clear();
+    let Some(mut parsed) =
+        array.iter().map(parse_one).collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    existing.append(&mut parsed);
+}
+
+/// One entry read without allocating, for a slot that already holds a timer.
+fn update_one(slot: &mut Timer, value: &Value) -> bool {
+    let Some(fields) = fields_of(value) else {
+        return false;
+    };
+    assign_text(&mut slot.id, fields.id);
+    slot.seconds = fields.seconds;
+    assign_text(&mut slot.label, fields.label);
+    assign_option(&mut slot.message, fields.message);
+    slot.paused = fields.paused;
+    slot.ends_at = fields.ends_at;
+    slot.remaining_ms = fields.remaining_ms;
+    true
+}
+
+/// One entry read into a fresh timer.
+fn parse_one(value: &Value) -> Option<Timer> {
+    let fields = fields_of(value)?;
+    Some(Timer {
+        id: fields.id.to_owned(),
+        seconds: fields.seconds,
+        label: fields.label.to_owned(),
+        message: fields.message.map(ToOwned::to_owned),
+        paused: fields.paused,
+        ends_at: fields.ends_at,
+        remaining_ms: fields.remaining_ms,
+    })
+}
+
+/// The borrowed fields of one entry, with the same defaults and rejections
+/// the derived `Deserialize` on [`Timer`] applies.
+struct Fields<'a> {
+    id: &'a str,
+    seconds: i64,
+    label: &'a str,
+    message: Option<&'a str>,
+    paused: bool,
+    ends_at: Option<i64>,
+    remaining_ms: Option<i64>,
+}
+
+fn fields_of(value: &Value) -> Option<Fields<'_>> {
+    let object = value.as_object()?;
+    Some(Fields {
+        id: object.get("id")?.as_str()?,
+        seconds: int_field(object, "seconds").ok()?.unwrap_or_default(),
+        label: text_field(object, "label").ok()?.unwrap_or_default(),
+        message: option_text_field(object, "message").ok()?,
+        paused: bool_field(object, "paused").ok()?.unwrap_or_default(),
+        ends_at: option_int_field(object, "endsAt").ok()?,
+        remaining_ms: option_int_field(object, "remainingMs").ok()?,
+    })
+}
+
+/// A required-shape integer field: absent reads as none, a present value of
+/// any other type rejects the entry.
+fn int_field(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<i64>, ()> {
+    object
+        .get(key)
+        .map_or(Ok(None), |value| value.as_i64().map(Some).ok_or(()))
+}
+
+fn option_int_field(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<i64>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or(()),
+    }
+}
+
+fn text_field<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, ()> {
+    object
+        .get(key)
+        .map_or(Ok(None), |value| value.as_str().map(Some).ok_or(()))
+}
+
+fn option_text_field<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_str().map(Some).ok_or(()),
+    }
+}
+
+fn bool_field(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<bool>, ()> {
+    object
+        .get(key)
+        .map_or(Ok(None), |value| value.as_bool().map(Some).ok_or(()))
+}
+
+fn assign_text(slot: &mut String, value: &str) {
+    if slot.as_str() != value {
+        slot.clear();
+        slot.push_str(value);
+    }
+}
+
+fn assign_option(slot: &mut Option<String>, value: Option<&str>) {
+    match (slot.as_mut(), value) {
+        (Some(current), Some(text)) if current == text => {}
+        (Some(current), Some(text)) => {
+            current.clear();
+            current.push_str(text);
+        }
+        (Some(_), None) => *slot = None,
+        (None, Some(text)) => *slot = Some(text.to_owned()),
+        (None, None) => {}
+    }
+}
 #[must_use]
 pub fn state_revision(ctx: &Context) -> Option<i64> {
     ctx.host.get("timed_state_version").and_then(Value::as_i64)
 }
 
 pub fn sort(timers: &mut [Timer]) {
-    timers.sort_by(|left, right| match (left.paused, right.paused) {
+    if timers
+        .is_sorted_by(|left, right| order(left, right) != Ordering::Greater)
+    {
+        return;
+    }
+    timers.sort_by(order);
+}
+
+fn order(left: &Timer, right: &Timer) -> Ordering {
+    match (left.paused, right.paused) {
         (false, true) => Ordering::Less,
         (true, false) => Ordering::Greater,
         (true, true) => left
@@ -189,9 +354,8 @@ pub fn sort(timers: &mut [Timer]) {
         (false, false) => {
             left.ends_at.unwrap_or(0).cmp(&right.ends_at.unwrap_or(0))
         }
-    });
+    }
 }
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -306,5 +470,45 @@ mod tests {
         assert!(!timer.within(480_999, 20));
         assert!(timer.within(301_000, 50));
         assert!(!timer.within(300_999, 50));
+    }
+
+    #[test]
+    fn list_matches_the_derived_parse() {
+        // The hand parser in `list` must agree with the derived
+        // `Deserialize` it replaced: same defaults, same whole-list
+        // rejection of a malformed entry.
+        let cases = [
+            json!({ "timers": [] }),
+            json!({ "timers": [{ "id": "a", "seconds": 60, "label": "1m",
+                "paused": false, "endsAt": 60_000, "extra": true }] }),
+            json!({ "timers": [{ "id": "a" }] }),
+            json!({ "timers": [{ "id": "a", "message": null,
+                "remainingMs": 5 }] }),
+            json!({ "timers": [{ "seconds": 60 }] }),
+            json!({ "timers": [{ "id": "a", "seconds": "60" }] }),
+            json!({ "timers": [{ "id": "a", "seconds": 65.9 }] }),
+            json!({ "timers": [{ "id": "a", "paused": "yes" }] }),
+            json!({ "timers": [{ "id": "a", "message": 3 }] }),
+            json!({ "timers": [{ "id": "a", "endsAt": "soon" }] }),
+            json!({ "timers": [{ "id": "a", "label": 7 }] }),
+            json!({ "timers": "nope" }),
+            json!({ "timers": [42] }),
+            json!({}),
+            json!({ "timers": null }),
+        ];
+        for state in cases {
+            let ctx = test_context::context(
+                "render",
+                json!({}),
+                state.clone(),
+                json!({}),
+            );
+            let expected: Vec<Timer> =
+                ctx.state_value("timers").unwrap_or_default();
+            assert_eq!(list(&ctx), expected, "{state}");
+            let mut reused = vec![running()];
+            list_into(&ctx, &mut reused);
+            assert_eq!(reused, expected, "{state}");
+        }
     }
 }

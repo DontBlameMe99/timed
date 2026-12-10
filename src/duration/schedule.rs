@@ -16,7 +16,9 @@ pub fn next_detailed_change_ms(remaining_ms: i64) -> Option<i64> {
     let clamped_remaining_ms = remaining_ms.max(0);
     let current = Detailed::of_ms(clamped_remaining_ms);
     let token = detailed_token(current);
-    if clamped_remaining_ms == 0 || detailed_token(Detailed::of_ms(0)) == token
+    // Zero milliseconds reads as one minute, the smallest text there is.
+    if clamped_remaining_ms == 0
+        || detailed_token(Detailed::Minutes(1)) == token
     {
         return None;
     }

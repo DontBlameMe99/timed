@@ -170,6 +170,7 @@ fn start_timer(
         ends_at: Some(ctx.now_ms.saturating_add(seconds.saturating_mul(1_000))),
         remaining_ms: None,
     });
+    service.sync_write = true;
     Change {
         changed: true,
         log: Some(Op::log(format!("timed: started {id} for {label}"))),

@@ -35,7 +35,9 @@ pub(super) struct RowCache {
 /// the same values the rows were built from without reading the host again.
 struct QueryKey<'a> {
     name: &'a str,
-    clock: &'a Clock,
+    now: i64,
+    time: &'a str,
+    date: &'a str,
     revision: Option<i64>,
     state: Option<&'a Value>,
 }
@@ -60,12 +62,12 @@ impl RowCache {
                 (Some(previous), Some(current)) => previous != current,
                 _ => self.state.as_ref() != key.state,
             }
-            || self.time != key.clock.time
-            || self.date != key.clock.date
+            || self.time != key.time
+            || self.date != key.date
         {
             return None;
         }
-        record_time_tokens(&self.timers, key.clock.now, self.redraw.begin());
+        record_time_tokens(&self.timers, key.now, self.redraw.begin());
         if self.redraw.unchanged() {
             return Some(self.rows.clone());
         }
@@ -214,12 +216,25 @@ fn rows_for(
     paused: Option<bool>,
     cache: &mut Option<RowCache>,
 ) -> Vec<Value> {
-    let clock = Clock::read(ctx);
+    // The cache check compares borrowed format strings, so a hit allocates
+    // no clock; the owned clock is read only on the miss path that builds
+    // rows from it.
+    let now = ctx.now_ms;
+    let time = ctx
+        .setting("shell.time_format")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let date = ctx
+        .setting("shell.date_format")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let revision = timer::state_revision(ctx);
     let state = ctx.state.get("timers");
     let key = QueryKey {
         name,
-        clock: &clock,
+        now,
+        time,
+        date,
         revision,
         state,
     };
@@ -228,6 +243,7 @@ fn rows_for(
         return rows;
     }
 
+    let clock = Clock::read(ctx);
     let timers = timer::list(ctx);
     let mut tokens = Vec::with_capacity(timers.len());
     record_time_tokens(&timers, clock.now, &mut tokens);

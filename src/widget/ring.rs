@@ -37,20 +37,27 @@ pub(super) struct Ring<'a> {
 }
 
 impl Ring<'_> {
-    fn picture(&self, ctx: &Context) -> Picture {
+    /// The drawn values as borrows from the context, so a pass whose
+    /// picture did not move allocates nothing to find that out.
+    fn values<'a>(
+        &self,
+        ctx: &'a Context,
+    ) -> (&'a str, &'a str, u16, Option<usize>) {
         let now = ctx.now_ms;
         let role = badge_role(self.timer, now, self.colors);
-        Picture {
-            arc: color(ctx, role, ARC_FALLBACK).to_owned(),
-            track: color(ctx, "outline_variant", TRACK_FALLBACK).to_owned(),
-            step: self
-                .timer
-                .filter(|timer| timer.seconds > 0)
-                .map_or(RING_STEPS, |timer| {
-                    timer.fraction_step(now, RING_STEPS)
-                }),
-            count: self.show_count.then(|| count_text(self.count)),
-        }
+        let step = self
+            .timer
+            .filter(|timer| timer.seconds > 0)
+            .map_or(RING_STEPS, |timer| timer.fraction_step(now, RING_STEPS));
+        // Capped where the badge text caps, so 10 and 11 timers, which
+        // both read "9+", share one picture instead of rewriting the file.
+        let count = self.show_count.then_some(self.count.min(10));
+        (
+            color(ctx, role, ARC_FALLBACK),
+            color(ctx, "outline_variant", TRACK_FALLBACK),
+            step,
+            count,
+        )
     }
 }
 
@@ -61,7 +68,7 @@ pub(super) struct Picture {
     arc: String,
     track: String,
     step: u16,
-    count: Option<String>,
+    count: Option<usize>,
 }
 
 impl Picture {
@@ -69,7 +76,8 @@ impl Picture {
         let circumference = TAU * f64::from(RING_RADIUS);
         let fraction = f64::from(self.step) / f64::from(RING_STEPS);
         let offset = circumference * (1.0 - fraction);
-        let count = count_markup(ctx, &self.arc, self.count.as_deref());
+        let count =
+            count_markup(ctx, &self.arc, self.count.map(count_text).as_deref());
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{RING_VIEWBOX}\" height=\"{RING_VIEWBOX}\" viewBox=\"0 0 {RING_VIEWBOX} {RING_VIEWBOX}\">\
              <circle cx=\"20\" cy=\"20\" r=\"{RING_RADIUS}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{RING_STROKE}\"/>\
@@ -77,6 +85,25 @@ impl Picture {
              {count}</svg>",
             self.track, self.arc
         )
+    }
+}
+
+impl Picture {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the four values a picture is compared by"
+    )]
+    fn matches(
+        &self,
+        arc: &str,
+        track: &str,
+        step: u16,
+        count: Option<usize>,
+    ) -> bool {
+        self.arc == arc
+            && self.track == track
+            && self.step == step
+            && self.count == count
     }
 }
 
@@ -132,11 +159,21 @@ impl Widget {
         ring: &Ring<'_>,
         ops: &mut Vec<Op>,
     ) -> bool {
-        let picture = ring.picture(ctx);
-        if self.ring.as_ref() == Some(&picture) {
+        let (arc, track, step, count) = ring.values(ctx);
+        if self
+            .ring
+            .as_ref()
+            .is_some_and(|picture| picture.matches(arc, track, step, count))
+        {
             self.show_image(ctx, ops);
             return true;
         }
+        let picture = Picture {
+            arc: arc.to_owned(),
+            track: track.to_owned(),
+            step,
+            count,
+        };
         if !write_ring_file(ctx, self, &picture.svg(ctx)) {
             return false;
         }

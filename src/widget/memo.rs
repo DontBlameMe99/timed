@@ -16,11 +16,11 @@ use serde_json::Value;
 
 use super::Widget;
 use super::ring::RING_STEPS;
+use super::schedule::next_ring_change_ms;
 use crate::duration;
 use crate::redraw::{PublishedCache, Redraw};
 use crate::timer::Timer;
-use crate::urgency::State;
-
+use crate::urgency::{self, State};
 /// What the last picture was built from, and the tokens that describe it.
 #[derive(Default)]
 pub(super) struct Memo {
@@ -33,6 +33,27 @@ pub(super) struct Memo {
     setting: Option<Value>,
     pub(super) timers: Vec<Timer>,
     redraw: Redraw<u64>,
+    /// Per-timer detailed tokens with the absolute time each one flips,
+    /// aligned with `timers`. A token inside its window is reused instead
+    /// of recomputed, which is most timers on most ticks.
+    pub(super) flips: Vec<Flip>,
+    /// Absolute time until which every drawn token is unchanged, when the
+    /// last render set one. `None` means no deadline: time alone cannot
+    /// move any token, so only a state or display change can.
+    pub(super) valid_until: Option<i64>,
+    /// The clock of the last pass, so a backward jump never takes the
+    /// deadline path.
+    last_now: Option<i64>,
+}
+
+/// One timer's detailed token and when it stops being the token this timer
+/// draws. `at` is also no later than the timer's expiry, and `i64::MAX` for
+/// a paused timer, whose remaining time never moves.
+#[derive(Clone, Copy)]
+pub(super) struct Flip {
+    pub(super) token: u64,
+    pub(super) at: i64,
+    computed_at: i64,
 }
 
 impl Memo {
@@ -60,6 +81,10 @@ struct TokenPass {
 /// of the drawn clock or ring, forces a fresh tree.
 pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     let state_changed = sync_published_state(widget, ctx);
+    if state_changed {
+        widget.memo.flips.clear();
+        widget.memo.valid_until = None;
+    }
     let forced = ctx.event != "render"
         || ctx.render_source() == "load"
         || host_not_ready(ctx);
@@ -67,18 +92,31 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     if forced || state_changed || display_changed {
         widget.memo.valid = false;
     }
+    let now = ctx.now_ms;
+    // Before the deadline the last render recorded, no drawn token can have
+    // moved, so the pass can skip recording and comparing tokens entirely.
+    // A backward clock jump never takes this path.
+    if widget.memo.valid
+        && widget.memo.last_now.is_some_and(|last| now >= last)
+        && widget.memo.valid_until.is_none_or(|until| now < until)
+    {
+        widget.memo.last_now = Some(now);
+        return true;
+    }
 
     let pass = TokenPass {
-        now: ctx.now_ms,
+        now,
         show_ring: ctx.config_bool("show_progress", true) && !widget.fallback,
         use_urgency: ctx.config_bool("use_urgency_colors", true),
     };
     record_tokens(&mut widget.memo, &pass);
+    widget.memo.last_now = Some(now);
 
     // Asked before the validity check, so a miss still records the tokens that
     // decide this pass's picture.
     let unchanged = widget.memo.redraw.unchanged();
     if widget.memo.valid && unchanged {
+        widget.memo.valid_until = deadline_from(&widget.memo, &pass);
         return true;
     }
     widget.memo.valid = true;
@@ -135,10 +173,10 @@ fn sync_display_inputs(widget: &mut Widget, ctx: &Context) -> bool {
 /// and whether any timer runs at all.
 fn record_tokens(memo: &mut Memo, pass: &TokenPass) {
     let now = pass.now;
+    refresh_flips(memo, now);
     let tokens = memo.redraw.begin();
-    for timer in &memo.timers {
-        tokens
-            .push(duration::approx_detailed_token_ms(timer.remaining_ms(now)));
+    for (timer, flip) in memo.timers.iter().zip(&memo.flips) {
+        tokens.push(flip.token);
         tokens.push(u64::from(timer.paused));
     }
     if let Some(nearest) = memo.timers.first() {
@@ -153,6 +191,78 @@ fn record_tokens(memo: &mut Memo, pass: &TokenPass) {
         }
     }
     tokens.push(u64::from(memo.timers.iter().any(|timer| !timer.paused)));
+}
+
+/// Brings every flip inside its window: a flip computed for an earlier clock
+/// is reused while the clock stays inside it, and recomputed once the clock
+/// reaches its flip time or jumps back before it was computed.
+fn refresh_flips(memo: &mut Memo, now: i64) {
+    if memo.flips.len() != memo.timers.len() {
+        memo.flips = memo
+            .timers
+            .iter()
+            .map(|timer| compute_flip(timer, now))
+            .collect();
+        return;
+    }
+    for (timer, flip) in memo.timers.iter().zip(memo.flips.iter_mut()) {
+        if now < flip.computed_at || now >= flip.at {
+            *flip = compute_flip(timer, now);
+        }
+    }
+}
+
+/// The token one timer draws at `now`, and the absolute time it stops
+/// drawing it: the next text change, and no later than the expiry itself.
+fn compute_flip(timer: &Timer, now: i64) -> Flip {
+    let remaining = timer.remaining_ms(now);
+    let token = duration::approx_detailed_token_ms(remaining);
+    let at = if timer.paused {
+        i64::MAX
+    } else {
+        let mut delay = remaining;
+        if let Some(next) = duration::next_detailed_change_ms(remaining) {
+            delay = delay.min(next);
+        }
+        now.saturating_add(delay)
+    };
+    Flip {
+        token,
+        at,
+        computed_at: now,
+    }
+}
+
+/// The earliest absolute time any drawn token can move after `pass`, from
+/// the flips the record pass just refreshed plus the nearest timer's ring
+/// step and urgency threshold. `None` when time alone moves nothing.
+fn deadline_from(memo: &Memo, pass: &TokenPass) -> Option<i64> {
+    let mut deadline = memo
+        .flips
+        .iter()
+        .map(|flip| flip.at)
+        .min()
+        .filter(|at| *at != i64::MAX);
+    if let Some(nearest) = memo.timers.first() {
+        let now = pass.now;
+        let ring = if pass.show_ring {
+            next_ring_change_ms(nearest, now)
+                .map(|delay| now.saturating_add(delay))
+        } else {
+            None
+        };
+        let threshold = if pass.use_urgency {
+            urgency::next_threshold_change_ms(
+                nearest,
+                nearest.remaining_ms(now),
+            )
+            .map(|delay| now.saturating_add(delay))
+        } else {
+            None
+        };
+        deadline = [deadline, ring, threshold].into_iter().flatten().min();
+    }
+    deadline
 }
 
 #[cfg(test)]

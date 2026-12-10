@@ -193,4 +193,51 @@ mod tests {
         let ops = global(&ctx).expect("ops");
         assert_eq!(rows_of(&ops), &[] as &[Value]);
     }
+
+    /// A row id carries its verb and target through any text the user typed
+    /// (#17, #25): activating it rebuilds the same command, colons included.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn activate_preserves_verbs_targets_and_messages() {
+        use proptest::collection;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let text = collection::vec(any::<char>(), 0..16)
+            .prop_map(|chars| chars.into_iter().collect::<String>());
+        let strategy = (
+            prop::sample::select(vec!["pause", "resume", "stop"]),
+            text.clone(),
+            any::<i64>(),
+            text,
+        );
+        let ctx =
+            test_context::context("activate", json!({}), json!({}), json!({}));
+        TestRunner::default()
+            .run(&strategy, |(verb, rest, seconds, message)| {
+                let ops = activate(&ctx, &format!("{verb}:{rest}"));
+                prop_assert_eq!(ops.len(), 1);
+                let value = serde_json::to_value(&ops[0]).expect("op");
+                prop_assert_eq!(&value["value"]["action"], &json!(verb));
+                prop_assert_eq!(&value["value"]["id"], &json!(&rest));
+
+                let ops = activate(&ctx, &format!("start:{seconds}:{message}"));
+                prop_assert_eq!(ops.len(), 1);
+                let value = serde_json::to_value(&ops[0]).expect("op");
+                prop_assert_eq!(&value["value"]["action"], &json!("start"));
+                prop_assert_eq!(&value["value"]["seconds"], &json!(seconds));
+                if message.is_empty() {
+                    prop_assert!(value["value"].get("message").is_none());
+                } else {
+                    prop_assert_eq!(
+                        &value["value"]["message"],
+                        &json!(&message)
+                    );
+                }
+                Ok(())
+            })
+            .expect("activate property");
+    }
 }

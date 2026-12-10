@@ -97,4 +97,64 @@ mod tests {
         assert_eq!(value["value"]["action"], json!("pause"));
         assert_eq!(value["value"]["id"], json!("one"));
     }
+
+    /// Toggling a timer must not need a complete entry (#39): a missing or
+    /// untyped `paused` reads as running, and any id in the list toggles.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn toggle_id_reads_paused_loosely_for_any_list() {
+        use proptest::collection;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let entry = (prop::sample::select(vec!["one", "two", ""]), 0_u8..4);
+        let strategy = (
+            collection::vec(entry, 0..5),
+            prop::sample::select(vec!["one", "two", "", "three"]),
+        );
+        TestRunner::default()
+            .run(&strategy, |(entries, target)| {
+                let timers: Vec<Value> = entries
+                    .iter()
+                    .map(|(id, kind)| match kind {
+                        0 => json!({ "id": id, "paused": true }),
+                        1 => json!({ "id": id, "paused": false }),
+                        2 => json!({ "id": id }),
+                        _ => json!({ "id": id, "paused": "yes" }),
+                    })
+                    .collect();
+                let ctx = test_context::context(
+                    "action",
+                    json!({}),
+                    json!({ "timers": timers }),
+                    json!({}),
+                );
+                let found = entries
+                    .iter()
+                    .find(|(id, _)| id == &target)
+                    .map(|(_, kind)| *kind == 0);
+                match (toggle_id(&ctx, target), found) {
+                    (None, None) => {}
+                    (Some(op), Some(paused)) => {
+                        let value = serde_json::to_value(op).expect("op");
+                        let action = if paused { "resume" } else { "pause" };
+                        prop_assert_eq!(
+                            &value["value"]["action"],
+                            &json!(action)
+                        );
+                        prop_assert_eq!(&value["value"]["id"], &json!(&target));
+                    }
+                    (got, want) => prop_assert!(
+                        false,
+                        "toggle presence mismatch: got {} want {}",
+                        got.is_some(),
+                        want.is_some()
+                    ),
+                }
+                Ok(())
+            })
+            .expect("toggle property");
+    }
 }

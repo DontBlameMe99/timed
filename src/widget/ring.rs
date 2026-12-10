@@ -236,3 +236,79 @@ pub(super) fn cleanup(widget: &mut Widget) {
         let _ = fs::remove_file(path);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_escape_matches_plugin_output() {
+        assert_eq!(xml_escape("a&b\"<c>"), "a&amp;b&quot;&lt;c&gt;");
+    }
+
+    #[test]
+    fn sanitize_keeps_safe_name_characters() {
+        assert_eq!(sanitize("DP-1-1700"), "DP-1-1700");
+        assert_eq!(sanitize("a b/c"), "a_b_c");
+    }
+
+    /// Output names come from the host (#33): whatever a bar is called, the
+    /// ring file name stays one safe filename component per character.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn sanitize_is_idempotent_and_keeps_the_char_count() {
+        use proptest::collection;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = collection::vec(any::<char>(), 0..24)
+            .prop_map(|chars| chars.into_iter().collect::<String>());
+        TestRunner::default()
+            .run(&strategy, |name| {
+                let cleaned = sanitize(&name);
+                prop_assert_eq!(sanitize(&cleaned), cleaned.as_str());
+                prop_assert_eq!(cleaned.chars().count(), name.chars().count());
+                let safe = cleaned.chars().all(|character| {
+                    character.is_ascii_alphanumeric()
+                        || character == '_'
+                        || character == '-'
+                });
+                prop_assert!(safe);
+                Ok(())
+            })
+            .expect("sanitize property");
+    }
+
+    /// Font names come from the host and land in an XML attribute: escapes
+    /// must cover exactly the attribute breakers, nothing else (#15).
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn xml_escape_covers_exactly_the_attribute_breakers() {
+        use proptest::collection;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = collection::vec(any::<char>(), 0..24)
+            .prop_map(|chars| chars.into_iter().collect::<String>());
+        TestRunner::default()
+            .run(&strategy, |text| {
+                let mut expected = String::new();
+                for character in text.chars() {
+                    match character {
+                        '&' => expected.push_str("&amp;"),
+                        '"' => expected.push_str("&quot;"),
+                        '<' => expected.push_str("&lt;"),
+                        '>' => expected.push_str("&gt;"),
+                        other => expected.push(other),
+                    }
+                }
+                prop_assert_eq!(xml_escape(&text), expected);
+                Ok(())
+            })
+            .expect("xml escape property");
+    }
+}

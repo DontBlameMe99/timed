@@ -402,4 +402,86 @@ mod tests {
             !pruned.contains("panel.setWantsSecondTicks(true)\nbridge.call")
         );
     }
+
+    /// The bridge tables are replaced wholesale with the positive used
+    /// tables (#21, #54): whatever a generator lists, only the used roles
+    /// and settings survive, and the text around the table is untouched.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn replace_table_swaps_the_whole_table_for_the_used_one() {
+        use proptest::collection;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let marker = prop::sample::select(vec![
+            "local COLOR_ROLES = {",
+            "local SETTING_PATHS = {",
+        ]);
+        let strategy = (
+            collection::vec(
+                (0_u32..10_000).prop_map(|n| format!("zzz_{n}")),
+                0..8,
+            ),
+            marker,
+        );
+        TestRunner::default()
+            .run(&strategy, |(entries, marker)| {
+                let replacement = if marker.contains("COLOR_ROLES") {
+                    USED_COLORS
+                } else {
+                    USED_SETTINGS
+                };
+                let mut bridge = format!("HEAD{marker}\n");
+                for entry in &entries {
+                    bridge.push_str("  \"");
+                    bridge.push_str(entry);
+                    bridge.push_str("\",\n");
+                }
+                bridge.push_str("}\nTAIL");
+                replace_table(&mut bridge, marker, replacement)
+                    .expect("table replaced");
+                prop_assert!(bridge.starts_with("HEAD"));
+                prop_assert!(bridge.ends_with("TAIL"));
+                prop_assert!(bridge.contains(replacement));
+                for entry in &entries {
+                    let quoted = format!("\"{entry}\"");
+                    prop_assert!(!bridge.contains(&quoted));
+                }
+                Ok(())
+            })
+            .expect("replace table property");
+    }
+
+    /// A missing table or a missing end must fail the prune loudly (#54):
+    /// silently keeping the generator table ships retired roles again.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn replace_table_errors_without_a_complete_table() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (any::<bool>(), any::<bool>());
+        TestRunner::default()
+            .run(&strategy, |(has_marker, has_end)| {
+                let mut bridge = String::new();
+                if has_marker {
+                    bridge.push_str("local COLOR_ROLES = {\n");
+                }
+                if has_end {
+                    bridge.push_str("}\n");
+                }
+                let result = replace_table(
+                    &mut bridge,
+                    "local COLOR_ROLES = {",
+                    USED_COLORS,
+                );
+                prop_assert_eq!(result.is_ok(), has_marker && has_end);
+                Ok(())
+            })
+            .expect("replace table error property");
+    }
 }

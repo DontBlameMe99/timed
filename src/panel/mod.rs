@@ -497,4 +497,32 @@ mod tests {
         let ops = render(&first, &mut panel);
         assert!(shows(&ops, "2m"));
     }
+
+    /// Row tokens are only compared, so their fields must never land in
+    /// each other (#39): step, urgency state, and the day flag decode back
+    /// apart, and different rows never share a token.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn row_token_keeps_its_fields_apart() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let row = (any::<u16>(), 0_u64..4, any::<bool>());
+        let strategy = (row.clone(), row);
+        TestRunner::default()
+            .run(&strategy, |((step, state, long), other)| {
+                let token = row_token(step, state, long);
+
+                if (step, state, long) != other {
+                    prop_assert_ne!(
+                        token,
+                        row_token(other.0, other.1, other.2)
+                    );
+                }
+                Ok(())
+            })
+            .expect("row token property");
+    }
 }

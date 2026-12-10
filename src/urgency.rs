@@ -300,4 +300,46 @@ mod tests {
         assert_eq!(colors.warning, "secondary");
         assert!(!colors.use_urgency);
     }
+
+    /// The widget sleeps until the next threshold crossing (#36), so the
+    /// delay must name the nearer of the warning and urgent boundaries
+    /// still ahead, and nothing once both are passed.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the property closure branches on generated cases"
+    )]
+    fn next_threshold_change_names_the_nearest_boundary_ahead() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestRunner;
+        let strategy = (1_i64..100_000, 0_i64..100_000_000);
+        TestRunner::default()
+            .run(&strategy, |(seconds, remaining_in)| {
+                let mut value = timer(seconds, 0);
+                value.paused = false;
+                let total = seconds.saturating_mul(1_000);
+                let remaining = remaining_in.min(total);
+                let threshold = |share: i128| {
+                    (i128::from(total).saturating_mul(share).saturating_add(99))
+                        .checked_div(100)
+                        .unwrap_or(0)
+                };
+                let expected = [50_i128, 20]
+                    .into_iter()
+                    .map(threshold)
+                    .filter(|candidate| i128::from(remaining) > *candidate)
+                    .map(|candidate| {
+                        remaining.saturating_sub(
+                            i64::try_from(candidate).unwrap_or(0),
+                        )
+                    })
+                    .min();
+                prop_assert_eq!(
+                    next_threshold_change_ms(&value, remaining),
+                    expected
+                );
+                Ok(())
+            })
+            .expect("next threshold property");
+    }
 }

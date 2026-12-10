@@ -21,10 +21,10 @@ pub use self::commands::{send, start_command, toggle_id};
 /// plugin state key, so every entry renders when the list changes.
 pub const STATE_KEY: &str = "timed.state";
 
-// The Luau side spells these three literally in `src/emit/luau/snapshot.lua`,
-// so renaming a constant here without renaming it there is silent: the entry
-// keeps asking the host for the old key and never sees the value, and nothing
-// in `emit` generates the names to catch it. Change both sides together.
+// The Luau side spells these three literally in `src/emit/luau/snapshot.lua`.
+// `emit` checks the literals against these constants before it writes
+// anything, so a rename on one side alone fails the emit instead of silently
+// stranding the entry on the old key. Change both sides together.
 pub const COMMAND_KEY: &str = "timed.command";
 pub const LAST_COMMAND_KEY: &str = "timed.lastCommand";
 pub const COLORS_KEY: &str = "timed.colors";

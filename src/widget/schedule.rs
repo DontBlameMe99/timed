@@ -51,14 +51,32 @@ pub(super) fn raw_delay(
         return None;
     }
     let mut delay = HIDDEN_INTERVAL_MS;
+    let mut live = false;
     for timer in timers.iter().filter(|timer| !timer.paused) {
         let remaining = timer.remaining_ms(now);
-        delay = delay.min(remaining);
+        if remaining > 0 {
+            live = true;
+            delay = delay.min(remaining);
+        }
         if let Some(next) = duration::next_detailed_change_ms(remaining) {
             delay = delay.min(next);
         }
     }
+    if !live {
+        // Every running timer already ended. Its text is stable, so report
+        // no delay instead of waking every second until the service drops
+        // it from the published list.
+        return None;
+    }
     Some(nearest_delay(delay, timers, config, now, fallback))
+}
+
+/// Whether any running timer still has time left. An already-ended timer
+/// already reads its final text, so time alone cannot move it.
+fn live_timers(timers: &[Timer], now: i64) -> bool {
+    timers
+        .iter()
+        .any(|timer| !timer.paused && timer.remaining_ms(now) > 0)
 }
 
 /// The raw delay from the earliest flip instant a render cache already
@@ -76,7 +94,7 @@ pub(super) fn raw_delay_from_earliest(
     now: i64,
     fallback: bool,
 ) -> Option<i64> {
-    if !timers.iter().any(|timer| !timer.paused) {
+    if !live_timers(timers, now) {
         return None;
     }
     let delay =
@@ -211,6 +229,19 @@ mod tests {
                 false
             ),
             IDLE_INTERVAL_MS
+        );
+
+        let mut ended = running();
+        ended.ends_at = Some(now.saturating_sub(1_000));
+        assert_eq!(
+            next_interval(
+                slice::from_ref(&ended),
+                &config(true, true),
+                now,
+                false
+            ),
+            IDLE_INTERVAL_MS,
+            "an already-ended timer must not wake the widget every second"
         );
 
         let mut hidden = config(true, true);

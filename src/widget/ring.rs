@@ -6,7 +6,6 @@ use std::f64::consts::TAU;
 use std::fs;
 use std::path::Path;
 use std::process;
-use std::sync::Mutex;
 
 use noctalia_rs::{Context, Op};
 use serde_json::Value;
@@ -14,7 +13,6 @@ use serde_json::Value;
 use super::Widget;
 use super::label::{badge_role, color, count_text};
 use crate::file;
-use crate::sync::lock;
 use crate::timer::Timer;
 use crate::urgency::Colors;
 
@@ -42,7 +40,7 @@ impl Ring<'_> {
     fn values<'a>(
         &self,
         ctx: &'a Context,
-    ) -> (&'a str, &'a str, u16, Option<usize>) {
+    ) -> (&'a str, &'a str, &'a str, u16, Option<usize>) {
         let now = ctx.now_ms;
         let role = badge_role(self.timer, now, self.colors);
         let step = self
@@ -55,6 +53,9 @@ impl Ring<'_> {
         (
             color(ctx, role, ARC_FALLBACK),
             color(ctx, "outline_variant", TRACK_FALLBACK),
+            ctx.setting("shell.font_family")
+                .and_then(Value::as_str)
+                .unwrap_or("sans-serif"),
             step,
             count,
         )
@@ -67,17 +68,21 @@ impl Ring<'_> {
 pub(super) struct Picture {
     arc: String,
     track: String,
+    font: String,
     step: u16,
     count: Option<usize>,
 }
 
 impl Picture {
-    fn svg(&self, ctx: &Context) -> String {
+    fn svg(&self) -> String {
         let circumference = TAU * f64::from(RING_RADIUS);
         let fraction = f64::from(self.step) / f64::from(RING_STEPS);
         let offset = circumference * (1.0 - fraction);
-        let count =
-            count_markup(ctx, &self.arc, self.count.map(count_text).as_deref());
+        let count = count_markup(
+            &self.font,
+            &self.arc,
+            self.count.map(count_text).as_deref(),
+        );
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{RING_VIEWBOX}\" height=\"{RING_VIEWBOX}\" viewBox=\"0 0 {RING_VIEWBOX} {RING_VIEWBOX}\">\
              <circle cx=\"20\" cy=\"20\" r=\"{RING_RADIUS}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{RING_STROKE}\"/>\
@@ -91,48 +96,35 @@ impl Picture {
 impl Picture {
     #[expect(
         clippy::too_many_arguments,
-        reason = "the four values a picture is compared by"
+        reason = "the five values a picture is compared by"
     )]
     fn matches(
         &self,
         arc: &str,
         track: &str,
+        font: &str,
         step: u16,
         count: Option<usize>,
     ) -> bool {
         self.arc == arc
             && self.track == track
+            && self.font == font
             && self.step == step
             && self.count == count
     }
-}
-
-static FONT: Mutex<Option<String>> = Mutex::new(None);
-
-/// The shell's font family, read once per process because it does not change
-/// while the bar runs.
-fn font_family(ctx: &Context) -> String {
-    let mut font = lock(&FONT);
-    font.get_or_insert_with(|| {
-        ctx.setting("shell.font_family")
-            .and_then(Value::as_str)
-            .unwrap_or("sans-serif")
-            .to_owned()
-    })
-    .clone()
 }
 
 /// The count badge as SVG text, or nothing when the ring shows no count.
 ///
 /// Its coordinates sit on the same centre and inside the same view box as the
 /// circles above, so they move with [`RING_VIEWBOX`] and the ring geometry.
-fn count_markup(ctx: &Context, arc: &str, count: Option<&str>) -> String {
+fn count_markup(font: &str, arc: &str, count: Option<&str>) -> String {
     count.map_or_else(String::new, |total| {
         // Two characters need a smaller face to clear the ring stroke.
         let size = if total.len() > 1 { 16 } else { 19 };
         format!(
             "<text x=\"20\" y=\"26\" text-anchor=\"middle\" font-family=\"{}\" font-size=\"{size}\" font-weight=\"bold\" fill=\"{arc}\">{total}</text>",
-            xml_escape(&font_family(ctx))
+            xml_escape(font)
         )
     })
 }
@@ -159,22 +151,21 @@ impl Widget {
         ring: &Ring<'_>,
         ops: &mut Vec<Op>,
     ) -> bool {
-        let (arc, track, step, count) = ring.values(ctx);
-        if self
-            .ring
-            .as_ref()
-            .is_some_and(|picture| picture.matches(arc, track, step, count))
-        {
+        let (arc, track, font, step, count) = ring.values(ctx);
+        if self.ring.as_ref().is_some_and(|picture| {
+            picture.matches(arc, track, font, step, count)
+        }) {
             self.show_image(ctx, ops);
             return true;
         }
         let picture = Picture {
             arc: arc.to_owned(),
             track: track.to_owned(),
+            font: font.to_owned(),
             step,
             count,
         };
-        if !write_ring_file(ctx, self, &picture.svg(ctx)) {
+        if !write_ring_file(ctx, self, &picture.svg()) {
             return false;
         }
         self.ring = Some(picture);

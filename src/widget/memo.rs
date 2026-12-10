@@ -48,7 +48,7 @@ pub(super) struct Memo {
 
 /// One timer's detailed token and when it stops being the token this timer
 /// draws. `at` is also no later than the timer's expiry, and `i64::MAX` for
-/// a paused timer, whose remaining time never moves.
+/// a paused or already-ended timer, whose remaining time never moves.
 #[derive(Clone, Copy)]
 pub(super) struct Flip {
     pub(super) token: u64,
@@ -217,7 +217,9 @@ fn refresh_flips(memo: &mut Memo, now: i64) {
 fn compute_flip(timer: &Timer, now: i64) -> Flip {
     let remaining = timer.remaining_ms(now);
     let token = duration::approx_detailed_token_ms(remaining);
-    let at = if timer.paused {
+    let at = if timer.paused || remaining == 0 {
+        // A paused or already-ended timer draws the same token until the
+        // published list itself changes, so its flip never comes due.
         i64::MAX
     } else {
         let mut delay = remaining;
@@ -435,5 +437,40 @@ mod tests {
                 .to_string()
                 .contains("1m")
         }));
+    }
+
+    #[test]
+    fn ended_timer_flip_never_comes_due() {
+        let now: i64 = 1_800_000_000_000;
+        let ended = Timer {
+            id: "ended".to_owned(),
+            seconds: 60,
+            label: "1m".to_owned(),
+            message: None,
+            paused: false,
+            ends_at: Some(now.saturating_sub(1_000)),
+            remaining_ms: None,
+        };
+        let live = Timer {
+            ends_at: Some(now.saturating_add(120_000)),
+            ..ended.clone()
+        };
+        assert_eq!(compute_flip(&ended, now).at, i64::MAX);
+
+        let mut memo = Memo {
+            timers: vec![ended, live],
+            ..Memo::default()
+        };
+        refresh_flips(&mut memo, now);
+        let pass = TokenPass {
+            now,
+            show_ring: false,
+            use_urgency: false,
+        };
+        let deadline = deadline_from(&memo, &pass).expect("live timer flip");
+        assert!(
+            deadline > now,
+            "deadline {deadline} must stay ahead of now {now}"
+        );
     }
 }

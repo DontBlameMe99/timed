@@ -1,6 +1,7 @@
 //! Saving and reloading the timer list, so timers survive a shell restart and
 //! a reboot.
 
+use std::collections::HashSet;
 use std::fs;
 use std::mem;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 use noctalia_rs::{Context, Op};
 use serde_json::Value;
 
+use crate::duration::MAX_SECONDS;
 use crate::file;
 use crate::timer::{FILE_NAME, MAX_TIMERS, STATE_KEY, Timer};
 
@@ -32,7 +34,23 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     };
 
     service.saved = Some(contents);
-    service.timers = saved.iter().filter_map(normalize).collect();
+    let now = ctx.now_ms;
+    let max_ms = MAX_SECONDS.saturating_mul(1_000);
+    let mut seen: HashSet<String> = HashSet::new();
+    service.timers = saved
+        .iter()
+        .filter_map(normalize)
+        .filter(|timer| {
+            let within = if timer.paused {
+                timer.remaining_ms.is_some_and(|left| left <= max_ms)
+            } else {
+                timer
+                    .ends_at
+                    .is_some_and(|end| end.saturating_sub(now) <= max_ms)
+            };
+            within && seen.insert(timer.id.clone())
+        })
+        .collect();
 }
 
 /// Drops the timers past the cap, keeping the nearest ones because the list is
@@ -51,7 +69,13 @@ pub(super) fn trim(service: &mut Service, ops: &mut Vec<Op>) {
 /// broken timer.
 fn normalize(saved: &Value) -> Option<Timer> {
     let id = saved.get("id")?.as_str()?.to_owned();
+    if id.is_empty() {
+        return None;
+    }
     let seconds = saved.get("seconds")?.as_i64()?;
+    if !(1..=MAX_SECONDS).contains(&seconds) {
+        return None;
+    }
     let label = saved.get("label")?.as_str()?.to_owned();
     let message = match saved.get("message") {
         None | Some(Value::Null) => None,
@@ -70,7 +94,11 @@ fn normalize(saved: &Value) -> Option<Timer> {
         remaining_ms: None,
     };
     if paused {
-        timer.remaining_ms = Some(saved.get("remainingMs")?.as_i64()?.max(0));
+        let remaining = saved.get("remainingMs")?.as_i64()?;
+        if remaining > MAX_SECONDS.saturating_mul(1_000) {
+            return None;
+        }
+        timer.remaining_ms = Some(remaining.max(0));
     } else {
         timer.ends_at = Some(saved.get("endsAt")?.as_i64()?);
     }
@@ -230,5 +258,17 @@ mod tests {
             "endsAt": 60_000
         });
         assert!(normalize(&untyped).is_none());
+
+        let mut absurd = complete.clone();
+        absurd["seconds"] = json!(i64::MAX);
+        assert!(normalize(&absurd).is_none());
+
+        let mut zero = complete.clone();
+        zero["seconds"] = json!(0);
+        assert!(normalize(&zero).is_none());
+
+        let mut blank = complete;
+        blank["id"] = json!("");
+        assert!(normalize(&blank).is_none());
     }
 }

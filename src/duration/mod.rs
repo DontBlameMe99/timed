@@ -41,8 +41,10 @@ const WEEK: i64 = 7 * DAY;
 const MONTH: i64 = 30 * DAY;
 const YEAR: i64 = 365 * DAY;
 /// Longer than any countdown the plugin accepts, so parsed input stays clear of
-/// arithmetic overflow.
-const MAX_SECONDS: i64 = 100 * YEAR;
+/// arithmetic overflow. Every path that creates a timer enforces this bound,
+/// which is what keeps the packed tokens in `schedule` injective: their
+/// per-unit ranges only stay apart while the fields stay this small.
+pub(crate) const MAX_SECONDS: i64 = 100 * YEAR;
 
 /// The most remaining milliseconds that still read as less than a day.
 ///

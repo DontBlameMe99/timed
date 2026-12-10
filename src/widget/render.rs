@@ -17,7 +17,9 @@ use super::label::{
 };
 use super::memo::memo_hit;
 use super::ring::Ring;
-use super::schedule::{HIDDEN_INTERVAL_MS, next_interval, set_interval};
+use super::schedule::{
+    HIDDEN_INTERVAL_MS, raw_delay_from_earliest, select_interval, set_interval,
+};
 use crate::duration;
 use crate::timer::Timer;
 use crate::urgency::{Colors, State};
@@ -71,12 +73,34 @@ fn render_timers(
     if let Some(op) = tooltip_op(ctx, widget, &Tooltip { timers, now }) {
         ops.push(op);
     }
-    set_interval(
-        widget,
-        next_interval(timers, config, now, widget.fallback),
-        &mut ops,
-    );
+    let raw = raw_delay_for(widget, timers, config, now);
+    widget.memo.valid_until = raw.map(|delay| now.saturating_add(delay));
+    set_interval(widget, select_interval(raw), &mut ops);
     ops
+}
+
+/// The raw delay until anything drawn can move, reusing the earliest flip
+/// the memo pass recorded when the flips still line up with the timers.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the widget, timer list, settings, and clock a delay reads"
+)]
+fn raw_delay_for(
+    widget: &Widget,
+    timers: &[Timer],
+    config: &Config,
+    now: i64,
+) -> Option<i64> {
+    // The memo pass always aligns the flips with the timers before a miss
+    // reaches this render, so the earliest flip is the loop result.
+    let earliest = widget
+        .memo
+        .flips
+        .iter()
+        .map(|flip| flip.at)
+        .min()
+        .filter(|at| *at != i64::MAX);
+    raw_delay_from_earliest(earliest, timers, config, now, widget.fallback)
 }
 
 /// Publishes the widget colors for the panel, once per change.
@@ -103,6 +127,7 @@ fn hidden_idle(
         return false;
     }
     ops.push(Op::BarVisible { visible: false });
+    widget.memo.valid_until = None;
     set_interval(widget, HIDDEN_INTERVAL_MS, ops);
     true
 }

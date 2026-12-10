@@ -2,7 +2,9 @@
 //! a reboot.
 
 use std::fs;
+use std::mem;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use noctalia_rs::{Context, Op};
 use serde_json::Value;
@@ -82,8 +84,15 @@ struct Saved<'a> {
     timers: &'a [Timer],
 }
 
-/// Publishes the list and writes it to disk only when it changed since the last
-/// write.
+/// How long writes wait for a burst to settle before they land. Human-rate
+/// changes are further apart than this and write at once; a burst of
+/// commits inside the window lands as one write, flushed on the next event
+/// after the window or on exit, whichever comes first.
+const WRITE_WINDOW: Duration = Duration::from_millis(100);
+
+/// Publishes the list and writes it to disk when it changed since the last
+/// write. The state op always carries the current list; only the file write
+/// waits out a burst.
 pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     let list = Saved {
         timers: &service.timers,
@@ -92,22 +101,72 @@ pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         STATE_KEY,
         serde_json::to_value(&list).unwrap_or(Value::Null),
     ));
-
+    // A creation or a removal asks for a synchronous write: those are the
+    // changes a crash must not lose, and the ones a burst debounce would
+    // strand in memory.
+    let sync = mem::take(&mut service.sync_write);
     let Ok(encoded) = serde_json::to_string(&list) else {
         return;
     };
     if service.saved.as_deref() == Some(encoded.as_str()) {
+        service.pending = None;
         return;
     }
-
-    match file::write_atomic(&state_path(ctx), &encoded) {
-        Ok(()) => service.saved = Some(encoded),
-        Err(error) => {
-            ops.push(Op::log(format!("timed: cannot save timers: {error}")));
-        }
+    if sync || write_due(service) {
+        write_now(ctx, service, ops, encoded);
+    } else {
+        service.pending = Some(encoded);
     }
 }
 
+/// Writes the pending list now, if the debounce window has passed.
+pub(super) fn flush_due(
+    ctx: &Context,
+    service: &mut Service,
+    ops: &mut Vec<Op>,
+) {
+    if write_due(service) {
+        flush(ctx, service, ops);
+    }
+}
+
+/// Writes the pending list now, whatever the window. Used on exit so a
+/// graceful shutdown never loses the last burst.
+pub(super) fn flush(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
+    let Some(encoded) = service.pending.take() else {
+        return;
+    };
+    write_now(ctx, service, ops, encoded);
+}
+
+fn write_due(service: &Service) -> bool {
+    service
+        .last_write
+        .is_none_or(|last| last.elapsed() >= WRITE_WINDOW)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the context, service, op sink, and encoded list"
+)]
+fn write_now(
+    ctx: &Context,
+    service: &mut Service,
+    ops: &mut Vec<Op>,
+    encoded: String,
+) {
+    service.last_write = Some(Instant::now());
+    match file::write_atomic(&state_path(ctx), &encoded) {
+        Ok(()) => {
+            service.saved = Some(encoded);
+            service.pending = None;
+        }
+        Err(error) => {
+            ops.push(Op::log(format!("timed: cannot save timers: {error}")));
+            service.pending = Some(encoded);
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use serde_json::json;

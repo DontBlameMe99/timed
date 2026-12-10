@@ -121,7 +121,7 @@ impl PublishedCache<'_> {
         if changed {
             *self.revision = revision;
             *self.state = revision.is_none().then(|| state.cloned()).flatten();
-            *self.timers = timer::list(ctx);
+            timer::list_into(ctx, self.timers);
         }
         changed
     }

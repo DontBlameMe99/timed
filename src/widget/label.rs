@@ -1,8 +1,6 @@
 //! What the widget says: the configuration it reads, the bar label, the count
 //! badge, and the tooltip, plus the theme color helper they share.
 
-use std::fmt::Write;
-
 use noctalia_rs::{Context, Op, Props, ui};
 use serde_json::{Value, json};
 
@@ -141,6 +139,48 @@ pub(super) struct Tooltip<'a> {
     pub(super) now: i64,
 }
 
+/// One cached tooltip row and everything it was built from. A row is reused
+/// only when every input matches, so a changed label or message rebuilds
+/// exactly the rows it touches instead of all of them. Translations are
+/// compiled into the plugin manifest, so they cannot change within a
+/// process and are not part of this key either.
+#[derive(Default)]
+pub(super) struct TooltipEntry {
+    id: String,
+    token: u64,
+    paused: bool,
+    message: Option<String>,
+    label: String,
+    row: Value,
+}
+
+impl TooltipEntry {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the timer and the token pair a row is compared by"
+    )]
+    fn matches(&self, timer: &Timer, token: u64, paused: bool) -> bool {
+        self.id == timer.id
+            && self.token == token
+            && self.paused == paused
+            && self.message == timer.message
+            && self.label == timer.label
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the timer, token pair, and row being stored"
+    )]
+    fn store(&mut self, timer: &Timer, token: u64, paused: bool, row: Value) {
+        self.id.clone_from(&timer.id);
+        self.token = token;
+        self.paused = paused;
+        self.message.clone_from(&timer.message);
+        self.label.clone_from(&timer.label);
+        self.row = row;
+    }
+}
+
 pub(super) fn tooltip(
     ctx: &Context,
     widget: &mut Widget,
@@ -153,40 +193,67 @@ pub(super) fn tooltip(
             return None;
         }
         widget.tooltip = Some(empty.clone());
+        widget.tooltip_tokens.clear();
+        widget.tooltip_ids.clear();
+        widget.tooltip_cache.clear();
         return Some(Value::String(empty));
     }
 
-    let mut keys = String::new();
-    let mut values = Vec::with_capacity(timers.len());
+    // The drawn values decide the tooltip, so their tokens decide whether
+    // it moved. Formatting every value just to compare them against the
+    // last tooltip cost more than the comparison is worth.
+    let mut tokens = Vec::with_capacity(timers.len().saturating_mul(2));
     for timer in timers {
-        if !keys.is_empty() {
-            keys.push('|');
-        }
-        let value = if timer.paused {
-            let left = duration::approx_detailed(timer.remaining_seconds(now));
-            tr(ctx, "bar.paused", &[("time", left)])
-        } else {
-            duration::approx_detailed(timer.remaining_seconds(now))
-        };
-        let _ = write!(keys, "{}={value}", timer.id);
-        values.push(value);
+        tokens
+            .push(duration::approx_detailed_token_ms(timer.remaining_ms(now)));
+        tokens.push(u64::from(timer.paused));
     }
-    if widget.tooltip.as_deref() == Some(keys.as_str()) {
+    let ids_changed = widget.tooltip_ids.len() != timers.len()
+        || widget
+            .tooltip_ids
+            .iter()
+            .zip(timers)
+            .any(|(id, timer)| id != &timer.id);
+    if widget.tooltip_tokens == tokens && !ids_changed {
         return None;
     }
-    widget.tooltip = Some(keys);
 
-    let rows = timers
-        .iter()
-        .zip(values)
-        .map(|(timer, value)| {
-            let title = timer.message.clone().unwrap_or_else(|| {
-                tr(ctx, "bar.timer", &[("duration", timer.label.clone())])
-            });
-            json!({ "key": title, "value": value })
-        })
-        .collect();
+    let cache = &mut widget.tooltip_cache;
+    cache.resize_with(timers.len(), TooltipEntry::default);
+    cache.truncate(timers.len());
+    let mut rows = Vec::with_capacity(timers.len());
+    let mut token_iter = tokens.iter();
+    for (timer, entry) in timers.iter().zip(cache.iter_mut()) {
+        let token = token_iter.next().copied().unwrap_or_default();
+        let paused = token_iter.next().copied().unwrap_or_default() != 0;
+        let row = if entry.matches(timer, token, paused) {
+            entry.row.clone()
+        } else {
+            let row = tooltip_row(ctx, timer, now);
+            entry.store(timer, token, paused, row.clone());
+            row
+        };
+        rows.push(row);
+    }
+    widget.tooltip_tokens = tokens;
+    widget.tooltip_ids = timers.iter().map(|timer| timer.id.clone()).collect();
+    widget.tooltip = None;
     Some(Value::Array(rows))
+}
+
+/// One tooltip row for a timer at `now`: its title and drawn remaining
+/// time, in the shape the bar tooltip reads.
+fn tooltip_row(ctx: &Context, timer: &Timer, now: i64) -> Value {
+    let value = if timer.paused {
+        let left = duration::approx_detailed(timer.remaining_seconds(now));
+        tr(ctx, "bar.paused", &[("time", left)])
+    } else {
+        duration::approx_detailed(timer.remaining_seconds(now))
+    };
+    let title = timer.message.clone().unwrap_or_else(|| {
+        tr(ctx, "bar.timer", &[("duration", timer.label.clone())])
+    });
+    json!({ "key": title, "value": value })
 }
 
 /// The theme color behind `role`, or the hard-coded color when the shell does

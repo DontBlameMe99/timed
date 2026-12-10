@@ -202,22 +202,37 @@ pub(super) enum Detailed {
 impl Detailed {
     fn of(seconds: i64) -> Self {
         let total = seconds.max(0);
-        Self::from_units(
-            round_seconds_to_units(total, MINUTE),
-            round_seconds_to_units(total, HOUR),
-            round_seconds_to_units(total, DAY),
-        )
+        // The larger units only matter once the smaller rounded count reaches
+        // them, so each rounding runs only when the branch that reads it can
+        // be taken. A dummy zero below the branch it guards yields the same
+        // variant the full triple would.
+        let minutes = round_seconds_to_units(total, MINUTE);
+        if minutes < 60 {
+            return Self::from_units(minutes, 0, 0);
+        }
+        let hours = round_seconds_to_units(total, HOUR);
+        if hours < 24 {
+            return Self::from_units(minutes, hours, 0);
+        }
+        Self::from_units(minutes, hours, round_seconds_to_units(total, DAY))
     }
 
     pub(super) fn of_ms(milliseconds: i64) -> Self {
         let total = milliseconds.max(0);
+        let minutes = round_milliseconds_to_units(total, MINUTE);
+        if minutes < 60 {
+            return Self::from_units(minutes, 0, 0);
+        }
+        let hours = round_milliseconds_to_units(total, HOUR);
+        if hours < 24 {
+            return Self::from_units(minutes, hours, 0);
+        }
         Self::from_units(
-            round_milliseconds_to_units(total, MINUTE),
-            round_milliseconds_to_units(total, HOUR),
+            minutes,
+            hours,
             round_milliseconds_to_units(total, DAY),
         )
     }
-
     fn from_units(minutes: i64, hours: i64, days: i64) -> Self {
         if days >= quotient(YEAR, DAY) {
             let years = quotient(days, quotient(YEAR, DAY));

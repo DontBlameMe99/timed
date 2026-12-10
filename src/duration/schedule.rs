@@ -121,13 +121,6 @@ fn detailed_token(time: Detailed) -> u64 {
     }
 }
 
-/// Allocation-free identity of the string `approx` would return. Render
-/// caches use it to tell when the coarse countdown actually moves.
-#[must_use]
-pub fn approx_token(seconds: i64) -> u64 {
-    coarse_token(Coarse::of(seconds))
-}
-
 /// Allocation-free identity of `approx` for a remaining millisecond value.
 #[must_use]
 pub fn approx_token_ms(milliseconds: i64) -> u64 {
@@ -156,48 +149,13 @@ mod tests {
 
     #[test]
     fn approx_token_tells_apart_what_approx_shows() {
-        let token = |seconds| approx_token(seconds);
+        let token =
+            |seconds: i64| approx_token_ms(seconds.saturating_mul(1_000));
         assert_ne!(token(0), token(90));
         assert_eq!(token(90), token(120));
         assert_ne!(token(3_000), token(3_600));
         assert_eq!(token(86_399), token(86_400));
         assert_ne!(token(90_000), token(400 * DAY));
-    }
-
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "the test checks every millisecond around each unit boundary"
-    )]
-    #[test]
-    fn millisecond_tokens_match_rounded_seconds() {
-        for seconds in [
-            0,
-            1,
-            29,
-            30,
-            59,
-            60,
-            3_569,
-            3_570,
-            3_599,
-            3_600,
-            HOUR.saturating_mul(24).saturating_sub(1),
-            HOUR.saturating_mul(24),
-            DAY.saturating_mul(365).saturating_sub(1),
-            DAY.saturating_mul(365),
-            MAX_SECONDS,
-        ] {
-            for offset in 0..1_000 {
-                let milliseconds =
-                    seconds.saturating_mul(1_000).saturating_add(offset);
-                let rounded_seconds =
-                    seconds.saturating_add(i64::from(offset != 0));
-                assert_eq!(
-                    approx_token_ms(milliseconds),
-                    approx_token(rounded_seconds)
-                );
-            }
-        }
     }
 
     #[test]

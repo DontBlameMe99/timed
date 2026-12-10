@@ -68,19 +68,14 @@ pub fn human(seconds: i64) -> String {
         (minutes, 'm'),
         (secs, 's'),
     ] {
-        push_part(&mut out, value, unit);
+        if value > 0 && !out.is_empty() {
+            out.push(' ');
+        }
+        if value > 0 {
+            let _ = write!(out, "{value}{unit}");
+        }
     }
     if out.is_empty() { "0s".to_owned() } else { out }
-}
-
-fn push_part(out: &mut String, value: i64, unit: char) {
-    if value <= 0 {
-        return;
-    }
-    if !out.is_empty() {
-        out.push(' ');
-    }
-    let _ = write!(out, "{value}{unit}");
 }
 
 /// The single unit the launcher rows show, rounded to that unit.
@@ -225,11 +220,7 @@ impl Detailed {
 /// Bar and panel form with the next smaller unit, such as 1h 5m or 1d 3h.
 #[must_use]
 pub fn approx_detailed(seconds: i64) -> String {
-    detailed_text(Detailed::of(seconds))
-}
-
-fn detailed_text(time: Detailed) -> String {
-    match time {
+    match Detailed::of(seconds) {
         Detailed::Minutes(value) => format!("{value}m"),
         Detailed::Hours(hours, minutes) => {
             two_units((hours, "h"), (minutes, "m"))

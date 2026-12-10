@@ -74,19 +74,15 @@ pub fn split(text: &str) -> Option<(i64, Option<String>)> {
     if input.is_empty() {
         return None;
     }
+    if let Some(seconds) = parse(input) {
+        return Some((seconds, None));
+    }
     let end = input
         .bytes()
         .position(|byte: u8| byte.is_ascii_whitespace())
         .unwrap_or(input.len());
-    if end == input.len() {
-        return parse(input).map(|seconds| (seconds, None));
-    }
-    let rest = input[end..].trim();
-    let continues = continues_duration(rest);
-    if continues && let Some(seconds) = parse(input) {
-        return Some((seconds, None));
-    }
     let seconds = parse(&input[..end])?;
+    let rest = input[end..].trim();
     let message = (!rest.is_empty()).then(|| rest.to_owned());
     Some((seconds, message))
 }

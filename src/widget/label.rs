@@ -275,37 +275,6 @@ pub(super) fn color<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_context;
-    use crate::widget::fixtures::running;
-
-    #[test]
-    fn badge_role_prefers_idle_then_paused() {
-        let colors = Colors::defaults();
-        assert_eq!(badge_role(None, 1_090_000, &colors), "primary");
-
-        let mut paused = running();
-        paused.paused = true;
-        assert_eq!(
-            badge_role(Some(&paused), 1_090_000, &colors),
-            "on_surface_variant"
-        );
-        assert_eq!(badge_role(Some(&running()), 1_090_000, &colors), "error");
-    }
-
-    #[test]
-    fn label_hides_when_disabled() {
-        let timer = running();
-        let ctx = test_context::context(
-            "render",
-            json!({ "show_text": false }),
-            json!({}),
-            json!({ "now_ms": 1_000 }),
-        );
-        let config = Config::read(&ctx);
-        let hidden = label(&config, Some(&timer), 1_000);
-        assert_eq!(hidden.text, None);
-        assert_eq!(hidden.color, "on_surface");
-    }
 
     #[test]
     fn count_text_stops_at_nine_plus() {

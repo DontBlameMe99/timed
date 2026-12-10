@@ -268,6 +268,7 @@ mod tests {
         assert_eq!(human(YEAR), "1y");
         assert_eq!(human(90_061), "1d 1h 1m 1s");
         assert_eq!(human(YEAR + 90_061), "1y 1d 1h 1m 1s");
+        assert_eq!(human(-5), "0s");
     }
 
     #[test]
@@ -290,5 +291,6 @@ mod tests {
         assert_eq!(approx_detailed(WEEK + 3 * DAY), "1w 3d");
         assert_eq!(approx_detailed(MONTH + 2 * WEEK), "1mo 2w");
         assert_eq!(approx_detailed(YEAR + 8 * MONTH), "1y 8mo");
+        assert_eq!(approx_detailed(-5), "1m");
     }
 }

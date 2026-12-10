@@ -301,11 +301,28 @@ mod tests {
             "disabled progress should draw the text tree: {off_ops:?}"
         );
 
-        let on = test_context::context("render", config(true), state, host);
+        let on = test_context::context(
+            "render",
+            config(true),
+            state.clone(),
+            host.clone(),
+        );
         let on_ops = render(&on, &mut widget);
         assert!(
             has_op(&on_ops, "bar_image") && has_op(&on_ops, "bar_text"),
             "re-enabled progress should send the image and label again: {on_ops:?}"
+        );
+
+        let mut text_off = config(true);
+        text_off["show_text"] = json!(false);
+        let hidden = test_context::context("render", text_off, state, host);
+        let hidden_ops = render(&hidden, &mut widget);
+        assert!(
+            hidden_ops.iter().any(|op| {
+                let value = serde_json::to_value(op).expect("op");
+                value["op"] == json!("bar_text") && value["text"] == json!("")
+            }),
+            "disabled text should send no label: {hidden_ops:?}"
         );
     }
 }

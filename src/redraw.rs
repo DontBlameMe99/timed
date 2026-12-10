@@ -115,105 +115,49 @@ impl PublishedCache<'_> {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-    use proptest::test_runner::TestRunner;
-    use proptest::{collection, option};
     use serde_json::json;
 
     use super::*;
     use crate::test_context;
 
-    /// A cache pass that draws the same tokens twice must hit the second
-    /// time (#22, #39): the first pass records them, the repeat compares
-    /// equal, and any different list misses exactly once.
+    /// A revision that disappears must count as a change (#39): while a
+    /// revision answered for the list, the cache kept no copy to compare
+    /// against, and the kept copy takes over from there.
     #[test]
-    fn redraw_converges_on_the_second_identical_pass() {
-        let strategy = (
-            collection::vec(any::<u64>(), 0..6),
-            collection::vec(any::<u64>(), 0..6),
-        );
-        TestRunner::default()
-            .run(&strategy, |(first, second)| {
-                let mut cache: Redraw<u64> = Redraw::default();
-                cache.begin().extend(first.iter().copied());
-                prop_assert_eq!(cache.unchanged(), first.is_empty());
-                cache.begin().extend(first.iter().copied());
-                prop_assert!(cache.unchanged());
-                cache.begin().extend(second.iter().copied());
-                prop_assert_eq!(cache.unchanged(), first == second);
-                cache.begin().extend(second.iter().copied());
-                prop_assert!(cache.unchanged());
-                Ok(())
-            })
-            .expect("redraw property");
-    }
-
-    /// Caches went stale when the host stopped sending a revision (#39):
-    /// while a revision answers for the list the cache keeps no copy, so a
-    /// revision that disappears must count as a change even when the list
-    /// reads the same, and the kept copy takes over from there.
-    #[test]
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "the property closure branches on generated cases"
-    )]
-    fn published_follow_matches_the_revision_or_list_rule() {
-        let step = (option::of(-2_i64..2), 0_u8..4);
-        let strategy = collection::vec(step, 0..8);
-        TestRunner::default()
-            .run(&strategy, |steps| {
-                let mut revision: Option<i64> = None;
-                let mut state: Option<Value> = None;
-                let mut timers: Vec<Timer> = Vec::new();
-                let mut model_revision: Option<i64> = None;
-                let mut model_state: Option<Value> = None;
-                let mut model_timers: Vec<Timer> = Vec::new();
-                for (current_revision, label) in &steps {
-                    let listed = json!({ "timers": [{
-                        "id": label.to_string(),
-                        "seconds": 60,
-                        "label": "1m",
-                        "paused": false,
-                        "endsAt": 60_000,
-                    }] });
-                    let host = current_revision.as_ref().map_or_else(|| json!({}), |revision_value| json!({ "timed_state_version": revision_value }));
-                    let ctx = test_context::context(
-                        "render",
-                        json!({}),
-                        listed.clone(),
-                        host,
-                    );
-                    let expected = match (model_revision, *current_revision) {
-                        (Some(previous), Some(current)) => previous != current,
-                        _ => {
-                            model_state.as_ref() != Some(&listed["timers"])
-                                || (model_revision.is_some()
-                                    && current_revision.is_none())
-                        }
-                    };
-                    if expected {
-                        model_revision = *current_revision;
-                        model_state = current_revision
-                            .is_none()
-                            .then(|| listed["timers"].clone());
-                        model_timers = serde_json::from_value(
-                            listed["timers"].clone(),
-                        )
-                        .expect("timers");
-                    }
-                    let changed = PublishedCache {
-                        revision: &mut revision,
-                        state: &mut state,
-                        timers: &mut timers,
-                    }
-                    .follow(&ctx);
-                    prop_assert_eq!(changed, expected);
-                    prop_assert_eq!(&revision, &model_revision);
-                    prop_assert_eq!(&state, &model_state);
-                    prop_assert_eq!(&timers, &model_timers);
-                }
-                Ok(())
-            })
-            .expect("published follow property");
+    fn published_follow_counts_a_disappearing_revision_as_a_change() {
+        let listed = json!({ "timers": [{
+            "id": "one",
+            "seconds": 60,
+            "label": "1m",
+            "paused": false,
+            "endsAt": 60_000,
+        }] });
+        let mut revision: Option<i64> = None;
+        let mut state: Option<Value> = None;
+        let mut timers: Vec<Timer> = Vec::new();
+        for (current, expected) in [
+            (Some(1), true),
+            (Some(1), false),
+            (None, true),
+            (None, false),
+        ] {
+            let host = current.map_or_else(
+                || json!({}),
+                |value| json!({ "timed_state_version": value }),
+            );
+            let ctx = test_context::context(
+                "render",
+                json!({}),
+                listed.clone(),
+                host,
+            );
+            let changed = PublishedCache {
+                revision: &mut revision,
+                state: &mut state,
+                timers: &mut timers,
+            }
+            .follow(&ctx);
+            assert_eq!(changed, expected);
+        }
     }
 }

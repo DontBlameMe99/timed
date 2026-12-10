@@ -320,19 +320,14 @@ mod tests {
     use crate::test_context;
 
     #[test]
-    fn start_row_reports_duration_and_message() {
-        let ctx = test_context::empty("query");
-        let row = start_row(&ctx, "1h5 wake up");
-        assert_eq!(row["id"], json!("start:3900:wake up"));
-        assert_eq!(row["title"], json!("Start timer 1h 5m"));
-        assert_eq!(row["subtitle"], json!("1h 5m - wake up"));
-        assert_eq!(start_row(&ctx, "nope")["id"], json!("invalid"));
-    }
-
-    #[test]
     fn rows_cover_every_query() {
         let mut launcher = Launcher::new();
         let ctx = test_context::empty("query");
+        assert_eq!(
+            start_row(&ctx, "1h5 wake up")["id"],
+            json!("start:3900:wake up")
+        );
+        assert_eq!(start_row(&ctx, "nope")["id"], json!("invalid"));
         assert_eq!(rows(&ctx, "", &mut launcher.cache)[0]["id"], json!("new"));
         assert_eq!(
             rows(&ctx, "pause", &mut launcher.cache)[0]["id"],

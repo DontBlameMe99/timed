@@ -1,6 +1,6 @@
 id = "dontblameme/timed"
 name = "Timed"
-version = "2.0.1"
+version = "2.0.2"
 plugin_api = 48
 author = "DontBlameMe"
 license = "GPL-3.0-or-later"

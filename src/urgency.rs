@@ -104,7 +104,7 @@ pub(crate) fn next_threshold_change_ms(
 
 /// The remaining time at which `share` percent of the timer is left, rounded up
 /// so a threshold is only reached once that share has really dropped.
-fn threshold_ms(total: i64, share: i64) -> i64 {
+const fn threshold_ms(total: i64, share: i64) -> i64 {
     quotient(total.saturating_mul(share).saturating_add(99), 100)
 }
 

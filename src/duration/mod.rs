@@ -22,6 +22,8 @@ mod format;
 mod parse;
 mod schedule;
 
+use crate::math::quotient;
+
 pub use self::format::{approx, approx_detailed, clock, human};
 pub use self::parse::{parse, split};
 pub(crate) use self::schedule::next_detailed_change_ms;
@@ -40,6 +42,9 @@ pub const DAY: i64 = 24 * HOUR;
 const WEEK: i64 = 7 * DAY;
 const MONTH: i64 = 30 * DAY;
 const YEAR: i64 = 365 * DAY;
+const DAYS_PER_YEAR: i64 = quotient(YEAR, DAY);
+const DAYS_PER_MONTH: i64 = quotient(MONTH, DAY);
+const DAYS_PER_WEEK: i64 = quotient(WEEK, DAY);
 /// Longer than any countdown the plugin accepts, so parsed input stays clear of
 /// arithmetic overflow. Every path that creates a timer enforces this bound,
 /// which is what keeps the packed tokens in `schedule` injective: their

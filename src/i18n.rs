@@ -83,12 +83,7 @@ mod tests {
 
     #[test]
     fn tr_matches_the_context_for_every_template() {
-        let ctx = test_context::context(
-            "render",
-            serde_json::json!({}),
-            serde_json::json!({}),
-            serde_json::json!({}),
-        );
+        let ctx = test_context::empty("render");
         let params: &[(&str, String)] = &[
             ("duration", "1h 5m".to_owned()),
             ("time", "12:34".to_owned()),
@@ -102,12 +97,7 @@ mod tests {
 
     #[test]
     fn tr_preserves_sequential_substitution_for_braced_values() {
-        let ctx = test_context::context(
-            "render",
-            serde_json::json!({}),
-            serde_json::json!({}),
-            serde_json::json!({}),
-        );
+        let ctx = test_context::empty("render");
         let params: &[(&str, String)] = &[
             ("duration", "{message}".to_owned()),
             ("message", "wake up".to_owned()),

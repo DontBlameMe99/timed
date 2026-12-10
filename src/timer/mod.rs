@@ -65,6 +65,29 @@ pub struct Timer {
 }
 
 impl Timer {
+    /// A running timer ending at `ends_at`, with no paused remainder.
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per field the constructor sets"
+    )]
+    pub const fn new(
+        id: String,
+        seconds: i64,
+        label: String,
+        message: Option<String>,
+        ends_at: Option<i64>,
+    ) -> Self {
+        Self {
+            id,
+            seconds,
+            label,
+            message,
+            paused: false,
+            ends_at,
+            remaining_ms: None,
+        }
+    }
     #[must_use]
     pub fn remaining_ms(&self, now: i64) -> i64 {
         if self.paused {
@@ -364,15 +387,7 @@ mod tests {
     use serde_json::json;
 
     fn running() -> Timer {
-        Timer {
-            id: "one".to_owned(),
-            seconds: 600,
-            label: "10m".to_owned(),
-            message: None,
-            paused: false,
-            ends_at: Some(601_000),
-            remaining_ms: None,
-        }
+        Timer::new("one".to_owned(), 600, "10m".to_owned(), None, Some(601_000))
     }
 
     #[test]
@@ -391,7 +406,7 @@ mod tests {
 
     #[test]
     fn sort_puts_running_first_and_by_end_time() {
-        let mut late = Timer {
+        let late = Timer {
             id: "late".to_owned(),
             ends_at: Some(9_000),
             ..running()
@@ -408,7 +423,7 @@ mod tests {
             remaining_ms: Some(1_000),
             ..running()
         };
-        let mut timers = vec![late.clone(), paused, early];
+        let mut timers = vec![late, paused, early];
         sort(&mut timers);
         assert_eq!(
             timers
@@ -417,7 +432,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["early", "late", "paused"]
         );
-        late.paused = true;
     }
 
     #[test]

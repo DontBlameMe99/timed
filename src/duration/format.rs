@@ -8,7 +8,9 @@
 
 use std::fmt::Write;
 
-use super::{DAY, HOUR, MINUTE, MONTH, WEEK, WITHIN_A_DAY_MS, YEAR};
+use super::{
+    DAY, DAYS_PER_MONTH, DAYS_PER_WEEK, DAYS_PER_YEAR, HOUR, MINUTE, YEAR,
+};
 use crate::math::{quotient, remainder};
 
 /// Clamped total and the remainders left after each larger unit is removed.
@@ -106,7 +108,7 @@ impl Coarse {
         Self::Minutes(minutes)
     }
 
-    fn days(total: i64) -> Self {
+    const fn days(total: i64) -> Self {
         let days = round_seconds_to_units(total, DAY);
         if days >= 365 {
             return Self::Years(round_seconds_to_units(days, 365));
@@ -114,7 +116,7 @@ impl Coarse {
         Self::Days(days)
     }
 
-    fn hours(total: i64) -> Self {
+    const fn hours(total: i64) -> Self {
         let hours = round_seconds_to_units(total, HOUR);
         if hours >= 24 {
             return Self::Days(1);
@@ -123,36 +125,7 @@ impl Coarse {
     }
 
     pub(super) fn of_ms(milliseconds: i64) -> Self {
-        let total = milliseconds.max(0);
-        if total > WITHIN_A_DAY_MS {
-            return Self::days_ms(total);
-        }
-        if total > HOUR.saturating_sub(1).saturating_mul(1_000) {
-            return Self::hours_ms(total);
-        }
-        let minutes = round_milliseconds_to_units(total, MINUTE).max(1);
-        if minutes >= 60 {
-            return Self::Hours(1);
-        }
-        Self::Minutes(minutes)
-    }
-
-    /// Days, or years once the rounded count reaches one.
-    fn days_ms(total: i64) -> Self {
-        let days = round_milliseconds_to_units(total, DAY);
-        if days >= 365 {
-            return Self::Years(round_seconds_to_units(days, 365));
-        }
-        Self::Days(days)
-    }
-
-    /// Hours, or a single day once the rounded count reaches one.
-    fn hours_ms(total: i64) -> Self {
-        let hours = round_milliseconds_to_units(total, HOUR);
-        if hours >= 24 {
-            return Self::Days(1);
-        }
-        Self::Hours(hours)
+        Self::of(ceil_seconds(milliseconds))
     }
 }
 
@@ -168,23 +141,19 @@ pub fn approx(seconds: i64) -> String {
 }
 
 /// Rounds a second value to the nearest whole `unit_seconds`.
-fn round_seconds_to_units(value_seconds: i64, unit_seconds: i64) -> i64 {
+const fn round_seconds_to_units(value_seconds: i64, unit_seconds: i64) -> i64 {
     quotient(
         value_seconds.saturating_add(quotient(unit_seconds, 2)),
         unit_seconds,
     )
 }
 
-/// Rounds any subsecond remainder up to a whole second, then rounds to the
-/// nearest whole `unit_seconds`.
-fn round_milliseconds_to_units(milliseconds: i64, unit_seconds: i64) -> i64 {
-    let unit = unit_seconds.saturating_mul(1_000);
-    quotient(
-        milliseconds
-            .saturating_add(999)
-            .saturating_add(quotient(unit, 2)),
-        unit,
-    )
+/// Rounds any subsecond remainder up to a whole second. Ceiling first and
+/// then rounding to the nearest unit matches rounding the milliseconds
+/// directly, because every unit here is an even number of seconds.
+fn ceil_seconds(milliseconds: i64) -> i64 {
+    let total = milliseconds.max(0);
+    quotient(total.saturating_add(999), 1_000)
 }
 
 /// The time the bar widget and the panel rows show, rounded into the two
@@ -218,42 +187,25 @@ impl Detailed {
     }
 
     pub(super) fn of_ms(milliseconds: i64) -> Self {
-        let total = milliseconds.max(0);
-        let minutes = round_milliseconds_to_units(total, MINUTE);
-        if minutes < 60 {
-            return Self::from_units(minutes, 0, 0);
-        }
-        let hours = round_milliseconds_to_units(total, HOUR);
-        if hours < 24 {
-            return Self::from_units(minutes, hours, 0);
-        }
-        Self::from_units(
-            minutes,
-            hours,
-            round_milliseconds_to_units(total, DAY),
-        )
+        Self::of(ceil_seconds(milliseconds))
     }
     fn from_units(minutes: i64, hours: i64, days: i64) -> Self {
-        if days >= quotient(YEAR, DAY) {
-            let years = quotient(days, quotient(YEAR, DAY));
-            let months = quotient(
-                remainder(days, quotient(YEAR, DAY)),
-                quotient(MONTH, DAY),
+        if days >= DAYS_PER_YEAR {
+            return Self::Years(
+                quotient(days, DAYS_PER_YEAR),
+                quotient(remainder(days, DAYS_PER_YEAR), DAYS_PER_MONTH),
             );
-            return Self::Years(years, months);
         }
-        if days >= quotient(MONTH, DAY) {
-            let months = quotient(days, quotient(MONTH, DAY));
-            let weeks = quotient(
-                remainder(days, quotient(MONTH, DAY)),
-                quotient(WEEK, DAY),
+        if days >= DAYS_PER_MONTH {
+            return Self::Months(
+                quotient(days, DAYS_PER_MONTH),
+                quotient(remainder(days, DAYS_PER_MONTH), DAYS_PER_WEEK),
             );
-            return Self::Months(months, weeks);
         }
-        if days >= quotient(WEEK, DAY) {
+        if days >= DAYS_PER_WEEK {
             return Self::Weeks(
-                quotient(days, quotient(WEEK, DAY)),
-                remainder(days, quotient(WEEK, DAY)),
+                quotient(days, DAYS_PER_WEEK),
+                remainder(days, DAYS_PER_WEEK),
             );
         }
         if hours >= 24 {
@@ -306,6 +258,7 @@ fn two_units(first: (i64, &str), second: (i64, &str)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::duration::{MONTH, WEEK};
 
     #[test]
     fn clock_formats_largest_unit() {

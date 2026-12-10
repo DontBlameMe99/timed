@@ -11,6 +11,7 @@
 use std::env;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -18,28 +19,8 @@ use crate::build_plugin;
 use crate::timer::{COLORS_KEY, COMMAND_KEY, LAST_COMMAND_KEY, STATE_KEY};
 use noctalia_rs::{EntryKind, Plugin};
 
-/// Color roles noctalia-rs retired. The plugin validator reads every `.luau`
-/// file, so a role that survives here fails the check instead of a render.
-const RETIRED_COLOR_ROLES: [&str; 2] = ["surface_variant", "outline"];
-
-/// Only the font and the two time formats are read from the host snapshot.
-const UNUSED_SETTINGS: [&str; 15] = [
-    "shell.offline_mode",
-    "shell.lang",
-    "shell.language",
-    "shell.corner_radius_scale",
-    "shell.show_close_buttons",
-    "general.language",
-    "bar",
-    "bar.order",
-    "widget",
-    "desktop_widgets",
-    "desktop_widgets.widget",
-    "theme.source",
-    "theme.pure_black_dark",
-    "theme.wallpaper_scheme",
-    "system.monitor.network_poll_seconds",
-];
+/// The settings the plugin reads, spelled as the snapshot spells them.
+const USED_SETTINGS: &str = include_str!("luau/used_settings.lua");
 
 /// The color roles the plugin draws with, spelled as the snapshot spells them.
 const USED_COLORS: &str = include_str!("luau/used_colors.lua");
@@ -210,14 +191,13 @@ fn rewrite_file(
 ///
 /// Every step gets its own function: they are independent text transforms.
 ///
-/// Some steps assert. `drop_listed_lines` errors when a listed table entry
-/// survives, `drop_host_merge_helpers`, `install_snapshot` and
-/// `install_spool_writer` error when the function they replace is gone,
-/// `keep_only_used_color_roles` errors when `COLOR_ROLES` has no table or no
-/// end, and the steps that install the font setting, the per-entry snapshot
-/// paths, and the cached state texts error when their anchor is gone. Those
-/// anchors are structure the plugin needs, so an upstream rename names the
-/// step instead of shipping a bridge that fails at runtime.
+/// Some steps assert. `drop_host_merge_helpers`, `install_snapshot` and
+/// `install_spool_writer` error when the function they replace is gone, each
+/// `replace_table` errors when its table is missing or has no end, and the
+/// steps that install the per-entry snapshot paths and the cached state texts
+/// error when their anchor is gone. Those anchors are structure the plugin
+/// needs, so an upstream rename names the step instead of shipping a bridge
+/// that fails at runtime.
 ///
 /// The rest only tidy text and are silent by design:
 /// `encode_the_response_in_place`, `drop_fixed_snapshot_plumbing` and the
@@ -228,14 +208,8 @@ fn rewrite_file(
 /// if the panel would still tick while closed.
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
-    drop_listed_lines(
-        &mut bridge,
-        &RETIRED_COLOR_ROLES,
-        "the bridge still lists",
-    )?;
-    drop_listed_lines(&mut bridge, &UNUSED_SETTINGS, "the bridge still reads")?;
-    add_font_family_setting(&mut bridge)?;
-    keep_only_used_color_roles(&mut bridge)?;
+    replace_table(&mut bridge, "local COLOR_ROLES = {", USED_COLORS)?;
+    replace_table(&mut bridge, "local SETTING_PATHS = {", USED_SETTINGS)?;
     encode_the_response_in_place(&mut bridge);
     drop_fixed_snapshot_plumbing(&mut bridge);
     drop_host_merge_helpers(&mut bridge)?;
@@ -252,52 +226,32 @@ fn prune_bridge(source: &str) -> io::Result<String> {
     Ok(bridge)
 }
 
-/// Removes the quoted, comma-terminated table entries named in `listed`.
-///
-/// `rejection` opens the error message, so a leftover entry names the check it
-/// would fail.
-fn drop_listed_lines(
+/// The byte range from `start_marker` through `end_marker`, keeping the
+/// marker's trailing character with the text after it.
+fn span(
+    source: &str,
+    start_marker: &str,
+    end_marker: &str,
+) -> Option<Range<usize>> {
+    let start = source.find(start_marker)?;
+    let offset = source[start..].find(end_marker)?;
+    let end = start
+        .saturating_add(offset)
+        .saturating_add(end_marker.len().saturating_sub(1));
+    Some(start..end)
+}
+
+/// Swaps one whole table for `replacement`. An error when the table is
+/// missing or has no end, so an upstream rename names the step.
+fn replace_table(
     bridge: &mut String,
-    listed: &[&str],
-    rejection: &str,
+    marker: &str,
+    replacement: &str,
 ) -> io::Result<()> {
-    for entry in listed {
-        let line = format!("  \"{entry}\",\n");
-        *bridge = bridge.replace(&line, "");
-        if bridge.contains(&line) {
-            return Err(io::Error::other(format!("{rejection} {entry}")));
-        }
-    }
-    Ok(())
-}
-
-/// Puts the font next to the two time formats, because the widget cache reads
-/// it from the snapshot instead of asking the shell for it.
-fn add_font_family_setting(bridge: &mut String) -> io::Result<()> {
-    let time_format = "  \"shell.time_format\",\n";
-    let font = "  \"shell.font_family\",\n";
-    if bridge.contains(time_format) && !bridge.contains(font) {
-        *bridge = bridge.replace(time_format, &format!("{time_format}{font}"));
-    }
-    if bridge.contains(font) {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            "cannot find shell.time_format to add shell.font_family next to",
-        ))
-    }
-}
-
-/// Swaps the snapshot's color role table for the roles the plugin draws with.
-fn keep_only_used_color_roles(bridge: &mut String) -> io::Result<()> {
-    let Some(start) = bridge.find("local COLOR_ROLES = {") else {
-        return Err(io::Error::other("cannot find COLOR_ROLES"));
+    let Some(range) = span(bridge, marker, "\n}\n") else {
+        return Err(io::Error::other(format!("cannot find {marker}")));
     };
-    let Some(offset) = bridge[start..].find("\n}\n") else {
-        return Err(io::Error::other("cannot find the end of COLOR_ROLES"));
-    };
-    let end = start.saturating_add(offset).saturating_add(3);
-    bridge.replace_range(start..end, &format!("{USED_COLORS}\n"));
+    bridge.replace_range(range, replacement);
     Ok(())
 }
 
@@ -325,13 +279,13 @@ fn drop_fixed_snapshot_plumbing(bridge: &mut String) {
 /// Removes the helpers that merged a fixed snapshot with a live one, because
 /// the bridge now snapshots per request instead.
 fn drop_host_merge_helpers(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function sameValue", "\nend\n", "")?;
-    replace_function(bridge, "local function mergeHost", "\nend\n", "")
+    replace_function(bridge, "local function sameValue", "")?;
+    replace_function(bridge, "local function mergeHost", "")
 }
 
 /// Replaces the snapshot with one that asks only for what the entry reads.
 fn install_snapshot(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function snapshot()", "\nend\n", SNAPSHOT)
+    replace_function(bridge, "local function snapshot()", SNAPSHOT)
 }
 
 /// Replaces the spool writer with one that reuses the encoded config and
@@ -340,7 +294,6 @@ fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
     replace_function(
         bridge,
         "local function writeRequest(request)",
-        "\nend\n",
         &format!("{ENCODE_REQUEST}\n\n{WRITE_REQUEST}"),
     )
 }
@@ -399,31 +352,22 @@ fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
     }
 }
 
-/// Replaces one whole function, from `start_marker` to the `end_marker` that
-/// closes it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the source, function markers, and replacement text"
-)]
+/// Replaces one whole function, from `start_marker` to the `end` that closes
+/// it.
 fn replace_function(
     source: &mut String,
     start_marker: &str,
-    end_marker: &str,
     replacement: &str,
 ) -> io::Result<()> {
-    let Some(start) = source.find(start_marker) else {
+    if !source.contains(start_marker) {
         return Err(io::Error::other(format!("cannot find {start_marker}")));
-    };
-    let Some(offset) = source[start..].find(end_marker) else {
+    }
+    let Some(range) = span(source, start_marker, "\nend\n") else {
         return Err(io::Error::other(format!(
             "cannot find the end of {start_marker}"
         )));
     };
-    // Keep the marker's trailing newline; it belongs to the text after the function.
-    let end = start
-        .saturating_add(offset)
-        .saturating_add(end_marker.len().saturating_sub(1));
-    source.replace_range(start..end, replacement);
+    source.replace_range(range, replacement);
     Ok(())
 }
 

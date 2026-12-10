@@ -12,7 +12,7 @@ use noctalia_rs::{Context, Op, Props, Result, ui};
 use serde_json::Value;
 
 use self::controls::{action, footer};
-use self::rows::{RowTexts, View, body, collect_rows, header_children};
+use self::rows::{RowTexts, View, body, collect_rows, header};
 use crate::duration;
 use crate::redraw::PublishedCache;
 use crate::sync::lock;
@@ -31,7 +31,6 @@ struct Panel {
     memo: PanelMemo,
 }
 
-#[derive(Default)]
 struct PanelMemo {
     valid: bool,
     state: Option<Value>,
@@ -89,7 +88,15 @@ static PANEL: Mutex<Panel> = Mutex::new(Panel::new());
 /// theme, input box, and the time each row displays are the only inputs the
 /// panel uses, so a cheap token list can decide before the tree is built.
 fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
-    let state_changed = sync_published_state(panel, ctx);
+    let state_changed = {
+        let memo = &mut panel.memo;
+        PublishedCache {
+            revision: &mut memo.revision,
+            state: &mut memo.state,
+            timers: &mut memo.timers,
+        }
+        .follow(ctx)
+    };
     if !panel.open {
         panel.memo.valid = false;
         return false;
@@ -99,7 +106,15 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     if forced || state_changed || display_changed {
         panel.memo.valid = false;
     }
-    if panel.memo.valid && clock_window_open(panel, view.clock) {
+    let window_open = panel
+        .memo
+        .last_now
+        .is_none_or(|last| view.clock.now >= last)
+        && panel
+            .memo
+            .valid_until
+            .is_some_and(|until| view.clock.now < until);
+    if panel.memo.valid && window_open {
         return true;
     }
 
@@ -131,29 +146,6 @@ const fn rows_aligned(panel: &Panel) -> bool {
     panel.memo.deadlines.len() == panel.memo.timers.len()
         && panel.memo.row_tokens.len() == panel.memo.timers.len()
 }
-
-/// Whether the last render still holds: the clock only moved forward and the
-/// nearest change it recorded has not arrived yet.
-fn clock_window_open(panel: &Panel, clock: &Clock) -> bool {
-    let memo = &panel.memo;
-    let monotonic = memo.last_now.is_none_or(|last| clock.now >= last);
-    monotonic
-        && memo.valid
-        && memo.valid_until.is_some_and(|until| clock.now < until)
-}
-
-/// Follows the published timer list, and says whether it changed since the
-/// last render.
-fn sync_published_state(panel: &mut Panel, ctx: &Context) -> bool {
-    let memo = &mut panel.memo;
-    PublishedCache {
-        revision: &mut memo.revision,
-        state: &mut memo.state,
-        timers: &mut memo.timers,
-    }
-    .follow(ctx)
-}
-
 /// Follows the theme, the shell's formats, and the input box, and says whether
 /// any of them changed since the last render.
 fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
@@ -255,7 +247,6 @@ fn row_values(
     let delay = next_row_change_ms(timer, remaining, use_urgency);
     (row_token(step, state, long), detailed, delay)
 }
-
 /// The bits a row token keeps for the progress step.
 const STEP_BITS: u32 = 16;
 
@@ -286,32 +277,16 @@ fn next_row_change_ms(
         return None;
     }
     let mut next = duration::next_detailed_change_ms(remaining);
-    next =
-        min_change(next, timer.next_fraction_step_ms(remaining, PANEL_STEPS));
-    next = change_after(next, remaining, duration::WITHIN_A_DAY_MS);
-    if !use_urgency {
-        return next;
+    next = next.min(timer.next_fraction_step_ms(remaining, PANEL_STEPS));
+    if remaining > duration::WITHIN_A_DAY_MS {
+        next =
+            next.min(Some(remaining.saturating_sub(duration::WITHIN_A_DAY_MS)));
     }
-    min_change(next, urgency::next_threshold_change_ms(timer, remaining))
+    if use_urgency {
+        next = next.min(urgency::next_threshold_change_ms(timer, remaining));
+    }
+    next
 }
-
-/// The shorter of the change already found and an optional new one.
-fn min_change(current: Option<i64>, candidate: Option<i64>) -> Option<i64> {
-    current.into_iter().chain(candidate).min()
-}
-
-/// How long until `remaining` falls past `boundary`, when it is still above
-/// it.
-fn change_after(
-    current: Option<i64>,
-    remaining: i64,
-    boundary: i64,
-) -> Option<i64> {
-    let candidate =
-        (remaining > boundary).then(|| remaining.saturating_sub(boundary));
-    min_change(current, candidate)
-}
-
 /// Handles one panel event.
 ///
 /// # Errors
@@ -362,13 +337,7 @@ fn render(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
 
     let timers = mem::take(&mut panel.memo.timers);
     let rows = collect_rows(ctx, &timers, &view, &mut panel.memo.texts);
-    let header = ui::row(
-        Props::new()
-            .text("align", "center")
-            .text("justify", "space_between")
-            .int("gap", 8),
-        header_children(ctx, timers.len()),
-    );
+    let header = header(ctx, timers.len());
     let controls = footer(ctx, panel);
     let body = body(ctx, rows, &view);
 
@@ -389,6 +358,32 @@ mod tests {
     use super::*;
     use crate::test_context;
 
+    fn host(now: i64) -> Value {
+        json!({
+            "now_ms": now,
+            "timed_state_version": 0,
+            "setting": {
+                "shell.time_format": "%H:%M",
+                "shell.date_format": "%Y-%m-%d",
+            },
+        })
+    }
+
+    fn drew_panel(ops: &[Op]) -> bool {
+        ops.iter().any(|op| {
+            serde_json::to_value(op).expect("op")["op"] == json!("panel_render")
+        })
+    }
+
+    fn shows(ops: &[Op], text: &str) -> bool {
+        ops.iter().any(|op| {
+            serde_json::to_value(op)
+                .expect("op")
+                .to_string()
+                .contains(text)
+        })
+    }
+
     #[test]
     fn memo_skips_an_identical_render_and_wakes_on_state_change() {
         let now: i64 = 1_800_000_000_000;
@@ -402,13 +397,7 @@ mod tests {
                 "endsAt": now + 600_000,
             }] })
         };
-        let host = json!({
-            "now_ms": now,
-            "setting": {
-                "shell.time_format": "%H:%M",
-                "shell.date_format": "%Y-%m-%d",
-            },
-        });
+        let host = host(now);
         let mut panel = Panel::new();
         panel.open = true;
         panel.input_key = 1;
@@ -419,12 +408,7 @@ mod tests {
             timers("10m"),
             host.clone(),
         );
-        assert!(
-            render(&context, &mut panel)
-                .iter()
-                .any(|op| serde_json::to_value(op).expect("op")["op"]
-                    == json!("panel_render"))
-        );
+        assert!(drew_panel(&render(&context, &mut panel)));
         assert!(render(&context, &mut panel).is_empty());
 
         let mut changed_host = host;
@@ -435,12 +419,7 @@ mod tests {
             timers("changed"),
             changed_host,
         );
-        assert!(
-            render(&changed, &mut panel)
-                .iter()
-                .any(|op| serde_json::to_value(op).expect("op")["op"]
-                    == json!("panel_render"))
-        );
+        assert!(drew_panel(&render(&changed, &mut panel)));
     }
     #[test]
     fn memo_wakes_when_the_end_time_switches_to_a_date() {
@@ -455,14 +434,7 @@ mod tests {
             "paused": false,
             "endsAt": end,
         }] });
-        let host = json!({
-            "now_ms": now,
-            "timed_state_version": 0,
-            "setting": {
-                "shell.time_format": "%H:%M",
-                "shell.date_format": "%Y-%m-%d",
-            },
-        });
+        let host = host(now);
         let ctx = test_context::context("render", json!({}), state, host);
         let clock = Clock {
             now,
@@ -503,7 +475,7 @@ mod tests {
             "paused": false,
             "endsAt": now + 120_000
         }] });
-        let host = json!({ "now_ms": now });
+        let host = host(now);
         let mut panel = Panel::new();
         panel.open = true;
         panel.input_key = 1;
@@ -515,29 +487,14 @@ mod tests {
             host.clone(),
         );
         let ops = render(&first, &mut panel);
-        assert!(ops.iter().any(|op| {
-            serde_json::to_value(op)
-                .expect("op")
-                .to_string()
-                .contains("2m")
-        }));
+        assert!(shows(&ops, "2m"));
 
         let mut later = test_context::context("render", json!({}), state, host);
         later.now_ms = now.saturating_add(61_000);
         let ops = render(&later, &mut panel);
-        assert!(ops.iter().any(|op| {
-            serde_json::to_value(op)
-                .expect("op")
-                .to_string()
-                .contains("1m")
-        }));
+        assert!(shows(&ops, "1m"));
 
         let ops = render(&first, &mut panel);
-        assert!(ops.iter().any(|op| {
-            serde_json::to_value(op)
-                .expect("op")
-                .to_string()
-                .contains("2m")
-        }));
+        assert!(shows(&ops, "2m"));
     }
 }

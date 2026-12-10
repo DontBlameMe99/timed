@@ -125,7 +125,8 @@ fn nearest_delay(
         }
         if config.show_progress
             && !fallback
-            && let Some(next) = next_ring_change_ms(nearest, now)
+            && let Some(next) =
+                nearest.next_fraction_step_ms(remaining, RING_STEPS)
         {
             delay = delay.min(next);
         }
@@ -144,7 +145,6 @@ pub(super) fn select_interval(raw: Option<i64>) -> i64 {
 pub(super) fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
     timer.next_fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
 }
-
 #[cfg(test)]
 mod tests {
     use std::slice;
@@ -220,7 +220,7 @@ mod tests {
         let mut paused = running();
         paused.paused = true;
         paused.ends_at = None;
-        paused.remaining_ms = Some(60_000);
+        paused.paused_ms = Some(60_000);
         assert_eq!(
             next_interval(
                 slice::from_ref(&paused),
@@ -290,7 +290,9 @@ mod tests {
             };
             while remaining > 0 {
                 let step = timer.fraction_step_ms(remaining, RING_STEPS);
-                let Some(delay) = next_ring_change_ms(&timer, 1) else {
+                let Some(delay) = timer
+                    .next_fraction_step_ms(timer.remaining_ms(1), RING_STEPS)
+                else {
                     break;
                 };
                 assert!(delay > 0 && delay <= remaining, "seconds {seconds}");

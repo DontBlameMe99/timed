@@ -25,17 +25,13 @@ const USED_SETTINGS: &str = include_str!("luau/used_settings.lua");
 /// The color roles the plugin draws with, spelled as the snapshot spells them.
 const USED_COLORS: &str = include_str!("luau/used_colors.lua");
 
-/// Builds a request out of the parts the bridge already encoded, so a key
-/// press does not re-encode the whole config and state.
-const ENCODE_REQUEST: &str = include_str!("luau/encode_request.lua");
-
 /// Snapshots only the settings and colors each entry reads, for the events
 /// that need them.
 const SNAPSHOT: &str = include_str!("luau/snapshot.lua");
 
-/// Spools one request to the helper directory; `ENCODE_REQUEST` has already
-/// defined the encoder by the time this runs.
-const WRITE_REQUEST: &str = include_str!("luau/write_request.lua");
+/// Encodes a request and spools it to the helper directory, so a key press
+/// does not re-encode the whole config and state.
+const SPOOL: &str = include_str!("luau/spool.lua");
 
 /// Picks the settings and color roles to snapshot from the entry name, so a
 /// launcher query does not ask the shell for bar settings it cannot use.
@@ -69,8 +65,18 @@ fn emit(dir: &Path, helper: &str) -> io::Result<()> {
     check_the_widget_entry(&plugin)?;
     plugin.emit(dir, helper)?;
 
-    rewrite_file(&dir.join("lib/bridge.luau"), prune_bridge)?;
-    rewrite_file(&dir.join("panel.luau"), prune_panel)?;
+    let bridge_path = dir.join("lib/bridge.luau");
+    let source = fs::read_to_string(&bridge_path)?;
+    let fixed = prune_bridge(&source)?;
+    if fixed != source {
+        fs::write(&bridge_path, fixed)?;
+    }
+    let panel_path = dir.join("panel.luau");
+    let source = fs::read_to_string(&panel_path)?;
+    let fixed = prune_panel(&source)?;
+    if fixed != source {
+        fs::write(&panel_path, fixed)?;
+    }
 
     Ok(())
 }
@@ -171,20 +177,6 @@ fn check_the_launcher_entry(plugin: &Plugin) -> io::Result<()> {
             "src/emit/luau/entry_snapshot.lua does not branch on the launcher entry {id}"
         )))
     }
-}
-
-/// Rewrites one generated file in place, leaving it untouched when the
-/// transform changes nothing.
-fn rewrite_file(
-    path: &Path,
-    transform: fn(&str) -> io::Result<String>,
-) -> io::Result<()> {
-    let source = fs::read_to_string(path)?;
-    let fixed = transform(&source)?;
-    if fixed != source {
-        fs::write(path, fixed)?;
-    }
-    Ok(())
 }
 
 /// Trims the generated bridge down to the parts the plugin reads.
@@ -291,11 +283,7 @@ fn install_snapshot(bridge: &mut String) -> io::Result<()> {
 /// Replaces the spool writer with one that reuses the encoded config and
 /// state, and adds the encoder it needs.
 fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
-    replace_function(
-        bridge,
-        "local function writeRequest(request)",
-        &format!("{ENCODE_REQUEST}\n\n{WRITE_REQUEST}"),
-    )
+    replace_function(bridge, "local function writeRequest(request)", SPOOL)
 }
 
 /// Teaches `M.setup` to pick the snapshot paths per entry, and drops the

@@ -27,6 +27,7 @@ use crate::timer::{self, Timer};
 
 /// The tokens that decided the drawn picture, plus the buffer the current pass
 /// fills.
+#[derive(Default)]
 pub struct Redraw<T> {
     /// The tokens behind the picture that is on screen.
     shown: Vec<T>,
@@ -35,15 +36,6 @@ pub struct Redraw<T> {
 }
 
 impl<T> Redraw<T> {
-    /// A cache that has drawn nothing yet, so its first pass always misses.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            shown: Vec::new(),
-            filling: Vec::new(),
-        }
-    }
-
     /// A cache for a picture these tokens already describe, which is how a
     /// cache starts when its first pass builds rather than reuses.
     #[must_use]
@@ -72,12 +64,6 @@ impl<T: PartialEq> Redraw<T> {
         }
         mem::swap(&mut self.shown, &mut self.filling);
         false
-    }
-}
-
-impl<T> Default for Redraw<T> {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -18,7 +18,7 @@ use crate::timer::{self, Clock, Timer, message_or_label};
 /// host sends a state event for every tick, so a hit skips the translation
 /// lookups and the JSON build.
 pub(super) struct RowCache {
-    query: String,
+    verb: String,
     revision: Option<i64>,
     state: Option<Value>,
     timers: Vec<Timer>,
@@ -34,7 +34,7 @@ pub(super) struct RowCache {
 /// The caller reads it once and hands it to the cache, so a hit compares against
 /// the same values the rows were built from without reading the host again.
 struct QueryKey<'a> {
-    name: &'a str,
+    verb: &'a str,
     now: i64,
     time: &'a str,
     date: &'a str,
@@ -57,7 +57,7 @@ impl RowCache {
     /// drop the list while a revision is there, which is why their check needs
     /// the extra clause and this one does not.
     fn cached_rows(&mut self, key: &QueryKey<'_>) -> Option<Vec<Value>> {
-        if self.query != key.name
+        if self.verb != key.verb
             || match (self.revision, key.revision) {
                 (Some(previous), Some(current)) => previous != current,
                 _ => self.state.as_ref() != key.state,
@@ -73,18 +73,6 @@ impl RowCache {
         }
         None
     }
-}
-
-/// One verb offered on one timer, such as pausing the two hour timer.
-struct Action<'a> {
-    name: &'a str,
-    timer: &'a Timer,
-}
-
-/// The timer's message when it has one, else its duration label, which is what
-/// the shell shows for a timer across every entry.
-fn title(ctx: &Context, timer: &Timer) -> String {
-    message_or_label(ctx, timer, "launcher.timer")
 }
 
 /// "1 timer" or "3 timers", which the stop-all row shows as its subtitle.
@@ -169,8 +157,16 @@ pub(super) fn start_row(ctx: &Context, query: &str) -> Value {
 
 /// One timer's row for one verb, saying when the timer ends or, while paused,
 /// where it stopped.
-fn action_row(ctx: &Context, action: &Action<'_>, clock: &Clock) -> Value {
-    let timer = action.timer;
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the context, verb, timer, and clock"
+)]
+fn action_row(
+    ctx: &Context,
+    name: &str,
+    timer: &Timer,
+    clock: &Clock,
+) -> Value {
     let remaining = timer.remaining_seconds(clock.now);
     let subtitle = if timer.paused {
         tr(
@@ -188,18 +184,18 @@ fn action_row(ctx: &Context, action: &Action<'_>, clock: &Clock) -> Value {
             ],
         )
     };
-    let glyph = match action.name {
+    let glyph = match name {
         "pause" => "player-pause",
         "resume" => "player-play",
         "stop" | "stop-all" => "player-stop",
         _ => "clock",
     };
     row(
-        &format!("{}:{}", action.name, timer.id),
+        &format!("{name}:{}", timer.id),
         &format!(
             "{} {}",
-            tr(ctx, &format!("launcher.{}", action.name), &[]),
-            title(ctx, timer)
+            tr(ctx, &format!("launcher.{name}"), &[]),
+            message_or_label(ctx, timer, "launcher.timer")
         ),
         &subtitle,
         glyph,
@@ -227,11 +223,11 @@ fn record_time_tokens(
 /// revision, and the two clock formats still match.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the context, query name, pause filter, and row cache"
+    reason = "the context, verb, pause filter, and row cache"
 )]
 fn rows_for(
     ctx: &Context,
-    name: &str,
+    verb: &str,
     paused: Option<bool>,
     cache: &mut Option<RowCache>,
 ) -> Vec<Value> {
@@ -250,7 +246,7 @@ fn rows_for(
     let revision = timer::state_revision(ctx);
     let state = ctx.state.get("timers");
     let key = QueryKey {
-        name,
+        verb,
         now,
         time,
         date,
@@ -269,13 +265,13 @@ fn rows_for(
     let rows: Vec<Value> = timers
         .iter()
         .filter(|timer| paused.is_none_or(|want| timer.paused == want))
-        .map(|timer| action_row(ctx, &Action { name, timer }, &clock))
+        .map(|timer| action_row(ctx, verb, timer, &clock))
         .collect();
     if rows.is_empty() {
         return vec![empty_row(ctx)];
     }
     *cache = Some(RowCache {
-        query: name.to_owned(),
+        verb: verb.to_owned(),
         revision,
         state: state.cloned(),
         timers,

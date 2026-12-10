@@ -75,12 +75,19 @@ struct TokenPass {
     show_ring: bool,
     use_urgency: bool,
 }
-
 /// Returns true when the next render would emit the same picture. The cache
 /// keys on the inputs the widget draws, so a state or theme change, or a move
 /// of the drawn clock or ring, forces a fresh tree.
 pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
-    let state_changed = sync_published_state(widget, ctx);
+    let state_changed = {
+        let memo = &mut widget.memo;
+        PublishedCache {
+            revision: &mut memo.revision,
+            state: &mut memo.state,
+            timers: &mut memo.timers,
+        }
+        .follow(ctx)
+    };
     if state_changed {
         widget.memo.flips.clear();
         widget.memo.valid_until = None;
@@ -130,18 +137,6 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
 /// settings still lands.
 fn host_not_ready(ctx: &Context) -> bool {
     ctx.setting("shell.font_family").is_none()
-}
-
-/// Follows the published timer list, and says whether it changed since the last
-/// render.
-fn sync_published_state(widget: &mut Widget, ctx: &Context) -> bool {
-    let memo = &mut widget.memo;
-    PublishedCache {
-        revision: &mut memo.revision,
-        state: &mut memo.state,
-        timers: &mut memo.timers,
-    }
-    .follow(ctx)
 }
 
 /// Follows the widget's own settings and the host data its picture depends on,
@@ -304,7 +299,7 @@ mod tests {
                 "timed_state_version": 0,
             })
         };
-        let mut widget = Widget::new();
+        let mut widget = Widget::default();
 
         let context = test_context::context(
             "render",
@@ -381,7 +376,7 @@ mod tests {
             state,
             host,
         );
-        let mut widget = Widget::new();
+        let mut widget = Widget::default();
         let first = render(&ctx, &mut widget);
         assert!(first.iter().any(|op| {
             serde_json::to_value(op).expect("op")["ms"] == json!(1_501)
@@ -407,7 +402,7 @@ mod tests {
             message: None,
             paused: false,
             ends_at: Some(now.saturating_sub(1_000)),
-            remaining_ms: None,
+            paused_ms: None,
         };
         let live = Timer {
             ends_at: Some(now.saturating_add(120_000)),

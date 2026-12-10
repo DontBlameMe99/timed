@@ -21,7 +21,6 @@
 //! Run one case per process so process-global caches start cold:
 //! `cargo bench --bench perf -- --case widget_tick`.
 
-use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -30,25 +29,11 @@ use std::process;
 use std::sync::Arc;
 use std::time::Instant;
 
-use noctalia_rs::{Context, Op, Parts};
+use noctalia_rs::{Context, Op, Parts, Result};
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_800_000_000_000;
 const MAX_BATCH: usize = 10_000;
-const COLORS: &[(&str, &str)] = &[
-    ("primary", "#CBA6F7"),
-    ("secondary", "#F9E2AF"),
-    ("tertiary", "#8BD5CA"),
-    ("error", "#F38BA8"),
-    ("on_surface", "#CDD6F4"),
-    ("on_surface_variant", "#A6ADC8"),
-    ("outline_variant", "#4C4F69"),
-];
-const SETTINGS: &[(&str, &str)] = &[
-    ("shell.font_family", "sans-serif"),
-    ("shell.time_format", "%H:%M"),
-    ("shell.date_format", "%Y-%m-%d"),
-];
 const CASES: &[&str] = &[
     "widget_tick",
     "widget_redraw",
@@ -88,10 +73,27 @@ struct Report {
     trace: Value,
 }
 
+/// One benchmark case, resolved once so the measured loop never matches
+/// strings.
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    WidgetTick,
+    WidgetRedraw,
+    PanelTick,
+    PanelRedraw,
+    LauncherList,
+    LauncherStart,
+    ServiceTick,
+    ServiceCommit,
+}
+
+type Handler = fn(&Context) -> Result<Vec<Op>>;
 struct Harness {
     ctx: Context,
     dir: PathBuf,
     step: i64,
+    kind: Case,
+    handler: Handler,
 }
 
 impl Drop for Harness {
@@ -124,9 +126,8 @@ impl Harness {
         }
         let timers = timers(count, base);
         let state = json!({ "timers": timers });
-        let host = host(NOW);
-        let settings =
-            json!(SETTINGS.iter().copied().collect::<BTreeMap<_, _>>());
+        let host = timed::test_context::host(NOW);
+        let settings = host.get("setting").cloned().unwrap_or(Value::Null);
         let query_state = json!({ "timed.colors": {
             "safe": "tertiary",
             "warning": "secondary",
@@ -134,25 +135,66 @@ impl Harness {
             "idle": "primary",
             "useUrgency": true,
         }});
-        let (entry, event, config, payload) = match case {
-            "widget_tick" | "widget_redraw" => {
-                ("widget", "render", widget_config(), json!({}))
-            }
-            "panel_tick" | "panel_redraw" => {
-                ("panel", "open", json!({}), json!({}))
-            }
-            "launcher_list" => {
-                ("launcher", "query", json!({}), json!({ "text": "stop" }))
-            }
+        let (entry, event, config, payload, handler, kind): (
+            &str,
+            &str,
+            Value,
+            Value,
+            Handler,
+            Case,
+        ) = match case {
+            "widget_tick" | "widget_redraw" => (
+                "widget",
+                "render",
+                timed::test_context::widget_config(),
+                json!({}),
+                timed::widget::update,
+                if case == "widget_tick" {
+                    Case::WidgetTick
+                } else {
+                    Case::WidgetRedraw
+                },
+            ),
+            "panel_tick" | "panel_redraw" => (
+                "panel",
+                "open",
+                json!({}),
+                json!({}),
+                timed::panel::update,
+                if case == "panel_tick" {
+                    Case::PanelTick
+                } else {
+                    Case::PanelRedraw
+                },
+            ),
+            "launcher_list" => (
+                "launcher",
+                "query",
+                json!({}),
+                json!({ "text": "stop" }),
+                timed::launcher::update,
+                Case::LauncherList,
+            ),
             "launcher_start" => (
                 "launcher",
                 "query",
                 json!({}),
                 json!({ "text": "1h5 wake up" }),
+                timed::launcher::update,
+                Case::LauncherStart,
             ),
-            "service_tick" | "service_commit" => {
-                ("service", "load", json!({}), json!({}))
-            }
+            "service_tick" | "service_commit" => (
+                "service",
+                "load",
+                json!({}),
+                json!({}),
+                timed::service::update,
+                if case == "service_tick" {
+                    Case::ServiceTick
+                } else {
+                    Case::ServiceCommit
+                },
+            ),
             _ => process::exit(2),
         };
         let mut ctx = Context::new(
@@ -204,13 +246,22 @@ impl Harness {
                 json!({ "ok": true, "value": value }).to_string(),
             );
         }));
-        let mut harness = Self { ctx, dir, step: 0 };
-        match case {
-            "widget_tick" | "widget_redraw" | "panel_tick" | "panel_redraw"
-            | "service_tick" => {
-                let _ = harness.dispatch(case);
-            }
-            _ => {}
+        let mut harness = Self {
+            ctx,
+            dir,
+            step: 0,
+            kind,
+            handler,
+        };
+        if matches!(
+            kind,
+            Case::WidgetTick
+                | Case::WidgetRedraw
+                | Case::PanelTick
+                | Case::PanelRedraw
+                | Case::ServiceTick
+        ) {
+            let _ = harness.dispatch();
         }
         harness
     }
@@ -240,26 +291,30 @@ impl Harness {
         }
     }
 
-    fn dispatch(&mut self, case: &str) -> Vec<Op> {
+    fn dispatch(&mut self) -> Vec<Op> {
         self.step = self.step.saturating_add(1);
         self.ctx.now_ms = NOW.saturating_add(self.step.saturating_mul(1_000));
-        if matches!(case, "widget_redraw" | "panel_redraw")
+        if matches!(self.kind, Case::WidgetRedraw | Case::PanelRedraw)
             && let Some(host) = self.ctx.host.as_object_mut()
         {
             host.insert("timed_state_version".to_owned(), json!(self.step));
         }
         if self.step > 1 {
-            match case {
-                "panel_tick" | "panel_redraw" => {
+            match self.kind {
+                Case::PanelTick | Case::PanelRedraw => {
                     "render".clone_into(&mut self.ctx.event);
                 }
-                "service_tick" => "update".clone_into(&mut self.ctx.event),
-                _ => {}
+                Case::ServiceTick => "update".clone_into(&mut self.ctx.event),
+                Case::WidgetTick
+                | Case::WidgetRedraw
+                | Case::LauncherList
+                | Case::LauncherStart
+                | Case::ServiceCommit => {}
             }
         }
-        match case {
-            "widget_redraw" | "panel_redraw" => self.update_timer_label(),
-            "service_commit" => {
+        match self.kind {
+            Case::WidgetRedraw | Case::PanelRedraw => self.update_timer_label(),
+            Case::ServiceCommit => {
                 "host_callback".clone_into(&mut self.ctx.event);
                 let action = if self.step.checked_rem(2) == Some(1) {
                     "pause"
@@ -275,23 +330,13 @@ impl Harness {
                     }],
                 });
             }
-            _ => {}
+            Case::WidgetTick
+            | Case::PanelTick
+            | Case::LauncherList
+            | Case::LauncherStart
+            | Case::ServiceTick => {}
         }
-        match case {
-            "widget_tick" | "widget_redraw" => {
-                timed::widget::update(&self.ctx).expect("widget")
-            }
-            "panel_tick" | "panel_redraw" => {
-                timed::panel::update(&self.ctx).expect("panel")
-            }
-            "launcher_list" | "launcher_start" => {
-                timed::launcher::update(&self.ctx).expect("launcher")
-            }
-            "service_tick" | "service_commit" => {
-                timed::service::update(&self.ctx).expect("service")
-            }
-            _ => process::exit(2),
-        }
+        (self.handler)(&self.ctx).expect("handler")
     }
 }
 
@@ -323,32 +368,6 @@ fn timers(count: usize, base: i64) -> Value {
     }
     running.extend(paused);
     Value::Array(running)
-}
-
-fn widget_config() -> Value {
-    json!({
-        "show_text": true,
-        "show_count": true,
-        "show_progress": true,
-        "hide_when_idle": false,
-        "use_urgency_colors": true,
-        "safe_color": "tertiary",
-        "warning_color": "secondary",
-        "urgent_color": "error",
-        "idle_color": "primary",
-    })
-}
-
-fn host(now: i64) -> Value {
-    json!({
-        "now_ms": now,
-        "pluginDir": "/plugin",
-        "pluginDataDir": "/data",
-        "bar": { "vertical": false, "output_name": "DP-1" },
-        "colors": COLORS.iter().copied().collect::<BTreeMap<_, _>>(),
-        "setting": SETTINGS.iter().copied().collect::<BTreeMap<_, _>>(),
-        "timed_state_version": 0,
-    })
 }
 
 fn canonical(value: &mut Value, dir: &PathBuf) {
@@ -414,14 +433,14 @@ fn run(config: &Config) -> Report {
     let mut harness = Harness::new(&config.case, count);
     let initial_state = harness.ctx.state.clone();
     if config.case == "service_commit" {
-        let _ = harness.dispatch(&config.case);
+        let _ = harness.dispatch();
     }
     for _ in 0..config.warmup {
-        let _ = std::hint::black_box(harness.dispatch(&config.case));
+        let _ = std::hint::black_box(harness.dispatch());
     }
     let mut captured = Vec::with_capacity(config.trace_steps);
     for _ in 0..config.trace_steps {
-        captured.push(trace(&harness.dispatch(&config.case), &harness.dir));
+        captured.push(trace(&harness.dispatch(), &harness.dir));
     }
     let trace_value = Value::Array(captured);
     let mut hasher = DefaultHasher::new();
@@ -435,7 +454,7 @@ fn run(config: &Config) -> Report {
         }
         let started = Instant::now();
         for _ in 0..config.batch {
-            let _ = std::hint::black_box(harness.dispatch(&config.case));
+            let _ = std::hint::black_box(harness.dispatch());
         }
         let elapsed = started.elapsed().as_secs_f64();
         let per_op = elapsed * 1_000_000.0

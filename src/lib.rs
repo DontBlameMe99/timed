@@ -8,13 +8,12 @@ pub mod panel;
 mod redraw;
 pub mod service;
 mod sync;
+#[doc(hidden)]
+pub mod test_context;
 pub mod timer;
 mod translations;
 pub mod urgency;
 pub mod widget;
-
-#[cfg(test)]
-mod test_context;
 
 use std::process::ExitCode;
 

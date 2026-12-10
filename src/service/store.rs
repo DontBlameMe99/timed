@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use noctalia_rs::{Context, Op};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::duration::MAX_SECONDS;
 use crate::file;
-use crate::timer::{FILE_NAME, MAX_TIMERS, STATE_KEY, Timer};
+use crate::timer::{FILE_NAME, MAX_TIMERS, STATE_KEY, Timer, sort};
 
 use super::Service;
 
@@ -24,16 +24,15 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     let Ok(contents) = fs::read_to_string(state_path(ctx)) else {
         return;
     };
-    let Some(saved) = serde_json::from_str::<Value>(&contents)
-        .ok()
-        .and_then(|value| value.get("timers").cloned())
-        .and_then(|value| value.as_array().cloned())
+    let parsed = serde_json::from_str::<Value>(&contents).ok();
+    let Some(saved) = parsed
+        .as_ref()
+        .and_then(|value| value.get("timers"))
+        .and_then(Value::as_array)
     else {
         ops.push(Op::log("timed: ignoring unreadable saved timers"));
         return;
     };
-
-    service.saved = Some(contents);
     let now = ctx.now_ms;
     let max_ms = MAX_SECONDS.saturating_mul(1_000);
     let mut seen: HashSet<String> = HashSet::new();
@@ -42,7 +41,7 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         .filter_map(normalize)
         .filter(|timer| {
             let within = if timer.paused {
-                timer.remaining_ms.is_some_and(|left| left <= max_ms)
+                timer.paused_ms.is_some_and(|left| left <= max_ms)
             } else {
                 timer
                     .ends_at
@@ -51,6 +50,8 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
             within && seen.insert(timer.id.clone())
         })
         .collect();
+    sort(&mut service.timers);
+    service.saved = Some(contents);
 }
 
 /// Drops the timers past the cap, keeping the nearest ones because the list is
@@ -91,18 +92,11 @@ fn normalize(saved: &Value) -> Option<Timer> {
         if remaining > MAX_SECONDS.saturating_mul(1_000) {
             return None;
         }
-        timer.remaining_ms = Some(remaining.max(0));
+        timer.paused_ms = Some(remaining.max(0));
     } else {
         timer.ends_at = Some(saved.get("endsAt")?.as_i64()?);
     }
     Some(timer)
-}
-
-/// The shape written to disk and published to the state channel: one `timers`
-/// key, so the saved file and the state op cannot drift apart.
-#[derive(serde::Serialize)]
-struct Saved<'a> {
-    timers: &'a [Timer],
 }
 
 /// How long writes wait for a burst to settle before they land. Human-rate
@@ -115,20 +109,13 @@ const WRITE_WINDOW: Duration = Duration::from_millis(100);
 /// write. The state op always carries the current list; only the file write
 /// waits out a burst.
 pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
-    let list = Saved {
-        timers: &service.timers,
-    };
-    ops.push(Op::state(
-        STATE_KEY,
-        serde_json::to_value(&list).unwrap_or(Value::Null),
-    ));
+    let list = json!({ "timers": &service.timers });
+    let encoded = list.to_string();
+    ops.push(Op::state(STATE_KEY, list));
     // A creation or a removal asks for a synchronous write: those are the
     // changes a crash must not lose, and the ones a burst debounce would
     // strand in memory.
     let sync = mem::take(&mut service.sync_write);
-    let Ok(encoded) = serde_json::to_string(&list) else {
-        return;
-    };
     if service.saved.as_deref() == Some(encoded.as_str()) {
         service.pending = None;
         return;

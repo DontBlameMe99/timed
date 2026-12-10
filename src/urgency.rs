@@ -201,11 +201,6 @@ pub(crate) struct Published {
 }
 
 impl Published {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { colors: None }
-    }
-
     /// Publishes the widget colors for the panel, once per change.
     pub fn update(&mut self, colors: &Colors) -> Option<Op> {
         if self.colors.as_ref() == Some(colors) {
@@ -252,7 +247,7 @@ mod tests {
             message: None,
             paused: false,
             ends_at: Some(ends_at),
-            remaining_ms: None,
+            paused_ms: None,
         }
     }
 

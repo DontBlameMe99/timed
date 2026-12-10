@@ -9,19 +9,14 @@
 use noctalia_rs::Context;
 use serde_json::Value;
 
-fn lookup<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
-    let mut parts = key.split('.');
-    let mut value = root.get(parts.next()?)?;
-    for part in parts {
-        value = value.get(part)?;
-    }
-    Some(value)
-}
-
 fn lookup_template<'a>(ctx: &'a Context, key: &'a str) -> &'a str {
-    lookup(ctx.translations(), key)
-        .and_then(Value::as_str)
-        .unwrap_or(key)
+    let root = ctx.translations();
+    let mut parts = key.split('.');
+    let mut value = parts.next().and_then(|first| root.get(first));
+    for part in parts {
+        value = value.and_then(|current| current.get(part));
+    }
+    value.and_then(Value::as_str).unwrap_or(key)
 }
 
 /// Whether the local renderer cannot do the job and the host's translator has

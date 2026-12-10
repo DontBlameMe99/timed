@@ -20,11 +20,13 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use noctalia_rs::{Context, Op, Result};
-use serde_json::Value;
 
 use crate::i18n::tr;
 use crate::sync::lock;
-use crate::timer::{COMMAND_KEY, Timer, message_or_label, seed_sequence, sort};
+use crate::timer::{
+    COMMAND_KEY, Timer, message_or_label, saved_last_command, seed_sequence,
+    sort,
+};
 
 use self::commands::{handle_command, ipc};
 use self::store::{flush, flush_due, load, publish, trim};
@@ -38,7 +40,7 @@ const MAX_INTERVAL_MS: i64 = 86_400_000;
 struct Service {
     timers: Vec<Timer>,
     last_command: i64,
-    ipc_seq: i64,
+    ipc_id_seq: i64,
     saved: Option<String>,
     pending: Option<String>,
     sync_write: bool,
@@ -52,7 +54,7 @@ impl Service {
         Self {
             timers: Vec::new(),
             last_command: 0,
-            ipc_seq: 0,
+            ipc_id_seq: 0,
             saved: None,
             pending: None,
             sync_write: false,
@@ -113,13 +115,8 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
 
 fn start(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     service.loaded = true;
-    service.last_command = ctx
-        .host
-        .get("timed_last_command")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    service.last_command = saved_last_command(ctx);
     load(ctx, service, ops);
-    sort(&mut service.timers);
     ops.push(Op::state_watch(COMMAND_KEY, "command"));
     // Expire first so a finished timer cannot hold a slot against a command
     // that the shell issued while the service was down.

@@ -12,7 +12,7 @@ use noctalia_rs::{Context, Op, Props, ui};
 
 use super::Widget;
 use super::label::{
-    Config, LabelSpec, Tooltip, badge_role, count_badge, label, set_label,
+    BarLabel, Config, Tooltip, badge_role, count_badge, label, set_label,
     tooltip,
 };
 use super::memo::memo_hit;
@@ -22,7 +22,7 @@ use super::schedule::{
 };
 use crate::duration;
 use crate::timer::Timer;
-use crate::urgency::{Colors, State};
+use crate::urgency::State;
 
 /// Draws one pass, unless the cache says the bar already shows it.
 pub(super) fn render(ctx: &Context, widget: &mut Widget) -> Vec<Op> {
@@ -48,7 +48,9 @@ fn render_timers(
 ) -> Vec<Op> {
     let mut ops = Vec::new();
 
-    push_subscription(widget, &config.colors, &mut ops);
+    if let Some(op) = widget.published.update(&config.colors) {
+        ops.push(op);
+    }
 
     if hidden_idle(widget, timers, config, &mut ops) {
         return ops;
@@ -70,8 +72,8 @@ fn render_timers(
     };
     draw_face(ctx, widget, &fallback, &mut ops);
 
-    if let Some(op) = tooltip_op(ctx, widget, &Tooltip { timers, now }) {
-        ops.push(op);
+    if let Some(value) = tooltip(ctx, widget, &Tooltip { timers, now }) {
+        ops.push(Op::BarTooltip { value });
     }
     let raw = raw_delay_for(widget, timers, config, now);
     widget.memo.valid_until = raw.map(|delay| now.saturating_add(delay));
@@ -102,14 +104,6 @@ fn raw_delay_for(
         .filter(|at| *at != i64::MAX);
     raw_delay_from_earliest(earliest, timers, config, now, widget.fallback)
 }
-
-/// Publishes the widget colors for the panel, once per change.
-fn push_subscription(widget: &mut Widget, colors: &Colors, ops: &mut Vec<Op>) {
-    if let Some(op) = widget.published.update(colors) {
-        ops.push(op);
-    }
-}
-
 /// Hides the bar when nothing runs and the settings ask for it, and parks the
 /// widget until the timer list has had time to change. Says whether it took the
 /// pass, which then has no face to draw.
@@ -180,22 +174,13 @@ fn draw_ring(
         widget.memo.invalidate();
         return false;
     }
-    let spec = LabelSpec {
-        nearest: fallback.nearest,
-        vertical: fallback.vertical,
-        now: fallback.now,
+    let bar_label = if fallback.vertical {
+        BarLabel::plain()
+    } else {
+        label(config, fallback.nearest, fallback.now)
     };
-    set_label(widget, label(config, &spec), ops);
+    set_label(widget, bar_label, ops);
     true
-}
-
-/// The tooltip op for this pass, when the tooltip text moved.
-fn tooltip_op(
-    ctx: &Context,
-    widget: &mut Widget,
-    source: &Tooltip<'_>,
-) -> Option<Op> {
-    tooltip(ctx, widget, source).map(|value| Op::BarTooltip { value })
 }
 
 /// The values the text tree draws, which the ring shares where it can.
@@ -284,7 +269,7 @@ mod tests {
                 "use_urgency_colors": true,
             })
         };
-        let mut widget = Widget::new();
+        let mut widget = Widget::default();
 
         let has_op = |ops: &[Op], name: &str| {
             ops.iter().any(|op| {

@@ -44,6 +44,7 @@ const PANEL_ID: &str = "dontblameme/timed:panel";
 /// What one bar process remembers between events: the render cache, the ring
 /// file and the picture in it, and the text, color, tooltip, and interval it
 /// already pushed, so a pass only repeats what moved.
+#[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent one-time render flags"
@@ -64,28 +65,8 @@ struct Widget {
     memo: Memo,
 }
 
-impl Widget {
-    fn new() -> Self {
-        Self {
-            path: None,
-            published: urgency::Published::new(),
-            ring: None,
-            image_set: false,
-            fallback: false,
-            tooltip: None,
-            tooltip_tokens: Vec::new(),
-            tooltip_ids: Vec::new(),
-            tooltip_cache: Vec::new(),
-            text: None,
-            color: None,
-            interval: None,
-            memo: Memo::default(),
-        }
-    }
-}
-
 static WIDGET: LazyLock<Mutex<Widget>> =
-    LazyLock::new(|| Mutex::new(Widget::new()));
+    LazyLock::new(|| Mutex::new(Widget::default()));
 
 /// Handles one widget event.
 ///
@@ -128,7 +109,7 @@ mod fixtures {
             message: None,
             paused: false,
             ends_at: Some(1_100_000),
-            remaining_ms: None,
+            paused_ms: None,
         }
     }
 }

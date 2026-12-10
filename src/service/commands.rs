@@ -158,7 +158,9 @@ fn start_timer(
     id: &str,
     message: Option<String>,
 ) -> Change {
-    if seconds < 1 {
+    if !(1..=duration::MAX_SECONDS).contains(&seconds)
+        || service.timers.iter().any(|timer| timer.id == id)
+    {
         return Change::NONE;
     }
     if service.timers.len() >= MAX_TIMERS {
@@ -372,5 +374,31 @@ mod tests {
                     == json!("notify_error"))
         );
         assert_eq!(service.timers.len(), MAX_TIMERS);
+    }
+
+    #[test]
+    fn start_timer_refuses_absurd_seconds_and_duplicate_ids() {
+        let ctx =
+            test_context::context("start", json!({}), json!({}), json!({}));
+        let mut service = Service::new();
+        let mut ops = Vec::new();
+        assert!(
+            !start_timer(
+                &ctx,
+                &mut service,
+                &mut ops,
+                duration::MAX_SECONDS + 1,
+                "x",
+                None
+            )
+            .changed
+        );
+        assert!(
+            start_timer(&ctx, &mut service, &mut ops, 60, "one", None).changed
+        );
+        assert!(
+            !start_timer(&ctx, &mut service, &mut ops, 60, "one", None).changed
+        );
+        assert_eq!(service.timers.len(), 1);
     }
 }

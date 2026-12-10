@@ -92,7 +92,9 @@ fn search_detailed_change_ms(remaining: i64, token: u64) -> i64 {
     high
 }
 
-/// Allocation-free identity of `approx_detailed` for milliseconds.
+/// Allocation-free identity of `approx_detailed` for milliseconds. Injective
+/// only while the value stays within `MAX_SECONDS`, which every timer
+/// creation path enforces.
 #[must_use]
 pub fn approx_detailed_token_ms(milliseconds: i64) -> u64 {
     detailed_token(Detailed::of_ms(milliseconds))

@@ -214,7 +214,19 @@ pub(super) fn tooltip(
             .iter()
             .zip(timers)
             .any(|(id, timer)| id != &timer.id);
-    if widget.tooltip_tokens == tokens && !ids_changed {
+    // A label or message change moves neither token nor id, so the cached
+    // rows themselves have to agree before the tooltip can stay put.
+    let entries_unchanged = widget.tooltip_cache.len() == timers.len()
+        && widget
+            .tooltip_cache
+            .iter()
+            .zip(timers)
+            .zip(tokens.chunks(2))
+            .all(|((entry, timer), pair)| match pair {
+                [token, paused] => entry.matches(timer, *token, *paused != 0),
+                _ => false,
+            });
+    if widget.tooltip_tokens == tokens && !ids_changed && entries_unchanged {
         return None;
     }
 

@@ -143,17 +143,21 @@ fn draw_face(
     fallback: &Fallback<'_>,
     ops: &mut Vec<Op>,
 ) {
-    if widget.fallback {
-        ops.extend(fallback_tree(fallback));
-        return;
-    }
-    if !draw_ring(ctx, widget, fallback, ops) {
+    let drawn =
+        fallback.config.show_progress && draw_ring(ctx, widget, fallback, ops);
+    widget.fallback = !drawn;
+    if !drawn {
+        // The text tree replaces the ring face, so a later ring pass has to
+        // send the image and the label again instead of trusting the dedups.
+        widget.image_set = false;
+        widget.text = None;
+        widget.color = None;
         ops.extend(fallback_tree(fallback));
     }
 }
 
-/// Writes the ring file and shows the image, or sets the fallback flag and says
-/// so, which leaves this pass to the text tree.
+/// Writes the ring file and shows the image, or reports failure so the
+/// caller draws the text tree for this pass.
 #[expect(
     clippy::too_many_arguments,
     reason = "the context, render state, drawn values, and op sink"
@@ -171,13 +175,9 @@ fn draw_ring(
         show_count: config.show_count,
         colors: &config.colors,
     };
-    let ring_failed =
-        config.show_progress && !widget.write_ring(ctx, &ring, ops);
-    widget.fallback = ring_failed || !config.show_progress;
-    if ring_failed {
+    if !widget.write_ring(ctx, &ring, ops) {
+        // Force the next pass to rebuild instead of trusting this pass's tokens.
         widget.memo.invalidate();
-    }
-    if widget.fallback {
         return false;
     }
     let spec = LabelSpec {
@@ -245,4 +245,82 @@ fn fallback_tree(spec: &Fallback<'_>) -> Vec<Op> {
         ui::row(props, children)
     };
     vec![Op::BarRender { tree }]
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::test_context;
+
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the op lookup closure sits inside the three-pass scenario"
+    )]
+    fn ring_returns_when_progress_is_reenabled() {
+        let now: i64 = 1_800_000_000_000;
+        let state = json!({ "timers": [{
+            "id": "one",
+            "seconds": 600,
+            "label": "10m",
+            "paused": false,
+            "endsAt": now + 600_000
+        }] });
+        let host = json!({
+            "now_ms": now,
+            "bar": { "vertical": false, "output_name": "DP-1" },
+            "colors": {},
+            "setting": { "shell.font_family": "sans-serif" },
+            "timed_state_version": 0,
+        });
+        let config = |show_progress: bool| {
+            json!({
+                "show_text": true,
+                "show_count": true,
+                "show_progress": show_progress,
+                "hide_when_idle": false,
+                "use_urgency_colors": true,
+            })
+        };
+        let mut widget = Widget::new();
+
+        let has_op = |ops: &[Op], name: &str| {
+            ops.iter().any(|op| {
+                serde_json::to_value(op).expect("op")["op"] == json!(name)
+            })
+        };
+
+        let first = test_context::context(
+            "render",
+            config(true),
+            state.clone(),
+            host.clone(),
+        );
+        let first_ops = render(&first, &mut widget);
+        assert!(
+            has_op(&first_ops, "bar_image"),
+            "progress on should draw the ring: {first_ops:?}"
+        );
+
+        let off = test_context::context(
+            "render",
+            config(false),
+            state.clone(),
+            host.clone(),
+        );
+        let off_ops = render(&off, &mut widget);
+        assert!(
+            has_op(&off_ops, "bar_render"),
+            "disabled progress should draw the text tree: {off_ops:?}"
+        );
+
+        let on = test_context::context("render", config(true), state, host);
+        let on_ops = render(&on, &mut widget);
+        assert!(
+            has_op(&on_ops, "bar_image") && has_op(&on_ops, "bar_text"),
+            "re-enabled progress should send the image and label again: {on_ops:?}"
+        );
+    }
 }

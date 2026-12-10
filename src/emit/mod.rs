@@ -15,6 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::build_plugin;
+use crate::timer::{COLORS_KEY, COMMAND_KEY, LAST_COMMAND_KEY, STATE_KEY};
 use noctalia_rs::{EntryKind, Plugin};
 
 /// Color roles noctalia-rs retired. The plugin validator reads every `.luau`
@@ -124,7 +125,71 @@ fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
             )));
         }
     }
+    for key in [COMMAND_KEY, LAST_COMMAND_KEY, COLORS_KEY] {
+        if !SNAPSHOT.contains(&format!("\"{key}\"")) {
+            return Err(io::Error::other(format!(
+                "src/emit/luau/snapshot.lua does not read the state key {key}"
+            )));
+        }
+    }
+    let panel = plugin
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, EntryKind::Panel { .. }));
+    let service = plugin
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, EntryKind::Service));
+    let panel_id = panel.map(|entry| entry.id.as_ref());
+    for (name, found) in [("panel", panel), ("service", service)] {
+        let Some(entry) = found else {
+            return Err(io::Error::other(format!(
+                "the plugin has no {name} entry"
+            )));
+        };
+        let id = entry.id.as_ref();
+        if !SNAPSHOT.contains(&format!("M.entry == \"{id}\"")) {
+            return Err(io::Error::other(format!(
+                "src/emit/luau/snapshot.lua does not branch on the {name} entry {id}"
+            )));
+        }
+    }
+    if let Some(id) = panel_id
+        && !ENTRY_SNAPSHOT.contains(&format!("entry == \"{id}\""))
+    {
+        return Err(io::Error::other(format!(
+            "src/emit/luau/entry_snapshot.lua does not branch on the panel entry {id}"
+        )));
+    }
+    check_the_launcher_entry(plugin)?;
     Ok(())
+}
+
+/// The prefixed launcher draws action rows with the shell's time formats, so
+/// `entry_snapshot.lua` has to branch on its id. The global launcher only
+/// draws the start row and stays on the empty branch by design.
+fn check_the_launcher_entry(plugin: &Plugin) -> io::Result<()> {
+    let prefixed = plugin.entries.iter().find(|entry| {
+        matches!(entry.kind, EntryKind::LauncherProvider { .. })
+            && entry
+                .config
+                .as_ref()
+                .and_then(|config| config.include_in_global_search)
+                != Some(true)
+    });
+    let Some(entry) = prefixed else {
+        return Err(io::Error::other(
+            "the plugin has no prefixed launcher entry",
+        ));
+    };
+    let id = entry.id.as_ref();
+    if ENTRY_SNAPSHOT.contains(&format!("entry == \"{id}\"")) {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "src/emit/luau/entry_snapshot.lua does not branch on the launcher entry {id}"
+        )))
+    }
 }
 
 /// Rewrites one generated file in place, leaving it untouched when the
@@ -145,21 +210,22 @@ fn rewrite_file(
 ///
 /// Every step gets its own function: they are independent text transforms.
 ///
-/// Some steps assert. `drop_listed_lines` errors when one of the entries it
-/// removes survives, `drop_host_merge_helpers`, `install_snapshot` and
-/// `install_spool_writer` error when the function they replace is gone, and
-/// `keep_only_used_color_roles` errors when the `COLOR_ROLES` table has no end,
-/// though it is silent when the table is missing altogether. Those anchors are
-/// structure the plugin needs, so an upstream rename names the step.
+/// Some steps assert. `drop_listed_lines` errors when a listed table entry
+/// survives, `drop_host_merge_helpers`, `install_snapshot` and
+/// `install_spool_writer` error when the function they replace is gone,
+/// `keep_only_used_color_roles` errors when `COLOR_ROLES` has no table or no
+/// end, and the steps that install the font setting, the per-entry snapshot
+/// paths, and the cached state texts error when their anchor is gone. Those
+/// anchors are structure the plugin needs, so an upstream rename names the
+/// step instead of shipping a bridge that fails at runtime.
 ///
-/// The rest only tidy text and are silent by design: `add_font_family_setting`,
-/// `encode_the_response_in_place`, `drop_fixed_snapshot_plumbing`,
-/// `rewrite_setup`, `declare_state_texts`, `refresh_state_texts` and the three
-/// `replace` calls in `prune_panel` use a bare `String::replace`, so they no-op
-/// when the text is already absent. That is what lets them stay after the
-/// generator stops emitting the code they clean up: the output is the same
-/// either way. `prune_panel` keeps one closing check, which errors if the panel
-/// would still tick while closed.
+/// The rest only tidy text and are silent by design:
+/// `encode_the_response_in_place`, `drop_fixed_snapshot_plumbing` and the
+/// three `replace` calls in `prune_panel` use a bare `String::replace`, so
+/// they no-op when the text is already absent. That is what lets them stay
+/// after the generator stops emitting the code they clean up: the output is
+/// the same either way. `prune_panel` keeps one closing check, which errors
+/// if the panel would still tick while closed.
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
     drop_listed_lines(
@@ -168,16 +234,21 @@ fn prune_bridge(source: &str) -> io::Result<String> {
         "the bridge still lists",
     )?;
     drop_listed_lines(&mut bridge, &UNUSED_SETTINGS, "the bridge still reads")?;
-    add_font_family_setting(&mut bridge);
+    add_font_family_setting(&mut bridge)?;
     keep_only_used_color_roles(&mut bridge)?;
     encode_the_response_in_place(&mut bridge);
     drop_fixed_snapshot_plumbing(&mut bridge);
     drop_host_merge_helpers(&mut bridge)?;
     install_snapshot(&mut bridge)?;
     install_spool_writer(&mut bridge)?;
-    rewrite_setup(&mut bridge);
-    declare_state_texts(&mut bridge);
-    refresh_state_texts(&mut bridge);
+    rewrite_setup(&mut bridge)?;
+    declare_state_texts(&mut bridge)?;
+    refresh_state_texts(&mut bridge)?;
+    if !bridge.contains(&format!("local STATE_KEY = \"{STATE_KEY}\"")) {
+        return Err(io::Error::other(
+            "the bridge STATE_KEY no longer matches the Rust STATE_KEY",
+        ));
+    }
     Ok(bridge)
 }
 
@@ -191,8 +262,9 @@ fn drop_listed_lines(
     rejection: &str,
 ) -> io::Result<()> {
     for entry in listed {
-        *bridge = bridge.replace(&format!("  \"{entry}\",\n"), "");
-        if bridge.contains(&format!("\"{entry}\"")) {
+        let line = format!("  \"{entry}\",\n");
+        *bridge = bridge.replace(&line, "");
+        if bridge.contains(&line) {
             return Err(io::Error::other(format!("{rejection} {entry}")));
         }
     }
@@ -201,22 +273,25 @@ fn drop_listed_lines(
 
 /// Puts the font next to the two time formats, because the widget cache reads
 /// it from the snapshot instead of asking the shell for it.
-fn add_font_family_setting(bridge: &mut String) {
+fn add_font_family_setting(bridge: &mut String) -> io::Result<()> {
     let time_format = "  \"shell.time_format\",\n";
-    if bridge.contains(time_format)
-        && !bridge.contains("  \"shell.font_family\",\n")
-    {
-        *bridge = bridge.replace(
-            time_format,
-            &format!("{time_format}  \"shell.font_family\",\n"),
-        );
+    let font = "  \"shell.font_family\",\n";
+    if bridge.contains(time_format) && !bridge.contains(font) {
+        *bridge = bridge.replace(time_format, &format!("{time_format}{font}"));
+    }
+    if bridge.contains(font) {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "cannot find shell.time_format to add shell.font_family next to",
+        ))
     }
 }
 
 /// Swaps the snapshot's color role table for the roles the plugin draws with.
 fn keep_only_used_color_roles(bridge: &mut String) -> io::Result<()> {
     let Some(start) = bridge.find("local COLOR_ROLES = {") else {
-        return Ok(());
+        return Err(io::Error::other("cannot find COLOR_ROLES"));
     };
     let Some(offset) = bridge[start..].find("\n}\n") else {
         return Err(io::Error::other("cannot find the end of COLOR_ROLES"));
@@ -272,7 +347,7 @@ fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
 
 /// Teaches `M.setup` to pick the snapshot paths per entry, and drops the
 /// fixed snapshot it used to merge into `M.host`.
-fn rewrite_setup(bridge: &mut String) {
+fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
     *bridge = bridge.replace(
         "  M.entry = entry\n",
         &format!("  M.entry = entry\n{ENTRY_SNAPSHOT}\n"),
@@ -281,20 +356,34 @@ fn rewrite_setup(bridge: &mut String) {
         "  local host, fixed = snapshot()\n  M.host = mergeHost(fixed, host)\n  startStream()",
         "  startStream()",
     );
+    if bridge.contains(ENTRY_SNAPSHOT)
+        && !bridge.contains("M.host = mergeHost(fixed, host)")
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "cannot install the entry snapshot in M.setup",
+        ))
+    }
 }
 
 /// Declares the cached config, state, and version texts next to `M.state`.
-fn declare_state_texts(bridge: &mut String) {
+fn declare_state_texts(bridge: &mut String) -> io::Result<()> {
     *bridge = bridge.replacen(
         "M.state = {}\n",
         "M.state = {}\nlocal CONFIG_JSON = \"{}\"\nlocal STATE_JSON = \"{}\"\nlocal STATE_VERSION = 0\n",
         1,
     );
+    if bridge.contains("local CONFIG_JSON =") {
+        Ok(())
+    } else {
+        Err(io::Error::other("cannot declare the cached state texts"))
+    }
 }
 
 /// Re-encodes the cached texts whenever the state changes, and bumps the
 /// version so the plugin can tell a fresh snapshot from a stale one.
-fn refresh_state_texts(bridge: &mut String) {
+fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
     *bridge = bridge.replace(
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n",
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n  STATE_VERSION += 1\n  CONFIG_JSON = noctalia.json.encode(M.config) or \"{}\"\n  STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
@@ -303,6 +392,11 @@ fn refresh_state_texts(bridge: &mut String) {
         "    M.state = value or {}\n",
         "    M.state = value or {}\n    STATE_VERSION += 1\n    STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
     );
+    if bridge.matches("STATE_VERSION += 1").count() >= 2 {
+        Ok(())
+    } else {
+        Err(io::Error::other("cannot refresh the cached state texts"))
+    }
 }
 
 /// Replaces one whole function, from `start_marker` to the `end_marker` that
@@ -375,6 +469,7 @@ local SETTING_PATHS = {
   "shell.lang",
   "bar",
 }
+local STATE_KEY = "timed.state"
 M.state = {}
 local fixed_host = nil
 local fixed_sent = false

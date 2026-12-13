@@ -18,6 +18,7 @@ fn data_dir() -> PathBuf {
     let index = NEXT.fetch_add(1, Ordering::Relaxed);
     let path =
         env::temp_dir().join(format!("timed-test-{}-{index}", process::id()));
+    let _ = fs::remove_dir_all(&path);
     let _ = fs::create_dir_all(&path);
     path
 }

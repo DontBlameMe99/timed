@@ -3,3 +3,4 @@
 .direnv
 .pre-commit-config.yaml
 result
+.github/scripts/__pycache__/

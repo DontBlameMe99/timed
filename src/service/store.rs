@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::mem;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -21,8 +22,13 @@ fn state_path(ctx: &Context) -> PathBuf {
 }
 
 pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
-    let Ok(contents) = fs::read_to_string(state_path(ctx)) else {
-        return;
+    let contents = match fs::read_to_string(state_path(ctx)) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(_) => {
+            backup_corrupt(ctx, ops);
+            return;
+        }
     };
     let parsed = serde_json::from_str::<Value>(&contents).ok();
     let Some(saved) = parsed
@@ -30,7 +36,7 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         .and_then(|value| value.get("timers"))
         .and_then(Value::as_array)
     else {
-        ops.push(Op::log("timed: ignoring unreadable saved timers"));
+        backup_corrupt(ctx, ops);
         return;
     };
     let now = ctx.now_ms;
@@ -52,6 +58,32 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         .collect();
     sort(&mut service.timers);
     service.saved = Some(contents);
+}
+
+/// Moves a file that failed to parse as a whole aside under a timestamped
+/// name, so the next publish writes a fresh file without destroying the
+/// saved timers it could not read. A file with a timers array never reaches
+/// here: its bad entries are dropped and the cleaned list is rewritten
+/// under the same name.
+fn backup_corrupt(ctx: &Context, ops: &mut Vec<Op>) {
+    let mut backup =
+        ctx.data_dir.join(format!("{FILE_NAME}.bak-{}", ctx.now_ms));
+    let mut suffix = 1_i64;
+    while backup.exists() {
+        backup = ctx
+            .data_dir
+            .join(format!("{FILE_NAME}.bak-{}-{suffix}", ctx.now_ms));
+        suffix = suffix.saturating_add(1);
+    }
+    match fs::rename(state_path(ctx), &backup) {
+        Ok(()) => ops.push(Op::log(format!(
+            "timed: backed up unreadable saved timers to {}",
+            backup.display()
+        ))),
+        Err(error) => ops.push(Op::log(format!(
+            "timed: cannot back up unreadable saved timers: {error}"
+        ))),
+    }
 }
 
 /// Drops the timers past the cap, keeping the nearest ones because the list is
@@ -179,6 +211,8 @@ fn write_now(
 mod tests {
     use serde_json::json;
 
+    use crate::test_context;
+
     use super::*;
 
     #[test]
@@ -245,5 +279,100 @@ mod tests {
             normalize(&serde_json::to_value(&paused_timer).expect("saved")),
             Some(paused_timer)
         );
+    }
+
+    fn load_from(contents: &str, now: i64) -> (Context, Service, Vec<Op>) {
+        let mut ctx = test_context::empty("init");
+        ctx.now_ms = now;
+        fs::write(state_path(&ctx), contents).expect("seed timers file");
+        let mut service = Service::new();
+        let mut ops = Vec::new();
+        load(&ctx, &mut service, &mut ops);
+        (ctx, service, ops)
+    }
+
+    fn backup_path(ctx: &Context, now: i64) -> PathBuf {
+        ctx.data_dir.join(format!("{FILE_NAME}.bak-{now}"))
+    }
+
+    #[test]
+    fn truncated_file_is_backed_up_and_starts_empty() {
+        let truncated = "{\"timers\":[{\"id\":\"one\"";
+        let (ctx, mut service, mut ops) = load_from(truncated, 123_456);
+        assert_eq!(service.timers.len(), 0);
+        assert!(!state_path(&ctx).exists());
+        let backup = backup_path(&ctx, 123_456);
+        assert_eq!(fs::read_to_string(&backup).expect("backup"), truncated);
+        publish(&ctx, &mut service, &mut ops);
+        assert_eq!(
+            fs::read_to_string(state_path(&ctx)).expect("fresh file"),
+            "{\"timers\":[]}"
+        );
+        assert_eq!(fs::read_to_string(&backup).expect("backup"), truncated);
+    }
+
+    #[test]
+    fn file_without_timers_array_is_backed_up_and_starts_empty() {
+        let contents = "{\"other\":[]}";
+        let (ctx, service, _ops) = load_from(contents, 123_456);
+        assert_eq!(service.timers.len(), 0);
+        assert!(!state_path(&ctx).exists());
+        assert_eq!(
+            fs::read_to_string(backup_path(&ctx, 123_456)).expect("backup"),
+            contents
+        );
+    }
+
+    #[test]
+    fn duplicate_id_keeps_only_the_first_entry() {
+        let contents = json!({
+            "timers": [
+                { "id": "one", "seconds": 60, "label": "1m",
+                  "paused": false, "endsAt": 61_000 },
+                { "id": "one", "seconds": 60, "label": "1m",
+                  "paused": false, "endsAt": 62_000 }
+            ]
+        })
+        .to_string();
+        let (ctx, service, _ops) = load_from(&contents, 1_000);
+        assert_eq!(service.timers.len(), 1);
+        assert_eq!(service.timers[0].id, "one");
+        assert_eq!(service.timers[0].ends_at, Some(61_000));
+        assert!(state_path(&ctx).exists());
+        assert!(!backup_path(&ctx, 1_000).exists());
+    }
+
+    #[test]
+    fn negative_remaining_clamps_to_zero() {
+        let contents = json!({
+            "timers": [
+                { "id": "one", "seconds": 60, "label": "1m",
+                  "paused": true, "remainingMs": -5_000 }
+            ]
+        })
+        .to_string();
+        let (ctx, service, _ops) = load_from(&contents, 1_000);
+        assert_eq!(service.timers.len(), 1);
+        assert!(service.timers[0].paused);
+        assert_eq!(service.timers[0].paused_ms, Some(0));
+        assert!(!backup_path(&ctx, 1_000).exists());
+    }
+
+    #[test]
+    fn overflowing_ends_at_drops_only_that_entry() {
+        let contents = json!({
+            "timers": [
+                { "id": "bad", "seconds": 60, "label": "1m",
+                  "paused": false, "endsAt": i64::MAX },
+                { "id": "good", "seconds": 60, "label": "1m",
+                  "paused": false, "endsAt": 1_060_000 }
+            ]
+        })
+        .to_string();
+        let (ctx, service, _ops) = load_from(&contents, 1_000_000);
+        assert_eq!(service.timers.len(), 1);
+        assert_eq!(service.timers[0].id, "good");
+        assert!(state_path(&ctx).exists());
+        assert!(!backup_path(&ctx, 1_000_000).exists());
     }
 }

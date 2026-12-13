@@ -96,9 +96,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Plain checkout on purpose. Check head below pins the measurement to the planned sha.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.plan.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
 

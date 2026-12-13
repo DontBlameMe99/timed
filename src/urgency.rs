@@ -69,19 +69,6 @@ impl State {
             Self::Safe | Self::Warning | Self::Urgent => None,
         }
     }
-
-    /// [`Self::text_role`] without the allocation, for callers that only
-    /// compare the role against one they already hold.
-    #[must_use]
-    pub fn text_role_ref(self, colors: &Colors) -> Option<&str> {
-        match self {
-            Self::Paused => Some("on_surface_variant"),
-            Self::Warning | Self::Urgent if colors.use_urgency => {
-                Some(self.role_ref(colors))
-            }
-            Self::Safe | Self::Warning | Self::Urgent => None,
-        }
-    }
 }
 
 #[must_use]

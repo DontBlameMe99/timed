@@ -1,6 +1,5 @@
 use noctalia_rs::{Context, Op, Props, ui};
 use serde_json::{Value, json};
-use std::borrow::Cow;
 
 use super::Widget;
 use crate::duration;
@@ -44,34 +43,33 @@ pub(super) fn badge_role<'a>(
 }
 
 /// The bar text and the color role it takes.
-/// The bar text and the color role it takes.
-pub(super) struct BarLabel<'a> {
+pub(super) struct BarLabel {
     text: Option<String>,
-    color: Cow<'a, str>,
+    color: String,
 }
 
-impl BarLabel<'_> {
+impl BarLabel {
     /// No text, in the default text color.
-    pub(super) const fn plain() -> Self {
+    pub(super) fn plain() -> Self {
         Self {
             text: None,
-            color: Cow::Borrowed("on_surface"),
+            color: "on_surface".to_owned(),
         }
     }
 }
 
-pub(super) fn label<'a>(
-    config: &'a Config,
+pub(super) fn label(
+    config: &Config,
     nearest: Option<&Timer>,
     now: i64,
-) -> BarLabel<'a> {
+) -> BarLabel {
     let Some(timer) = nearest.filter(|_| config.show_text) else {
         return BarLabel::plain();
     };
     let text = duration::approx_detailed(timer.remaining_seconds(now));
     let color = State::of(timer, now)
-        .text_role_ref(&config.colors)
-        .map_or(Cow::Borrowed("on_surface"), Cow::Borrowed);
+        .text_role(&config.colors)
+        .unwrap_or_else(|| "on_surface".to_owned());
     BarLabel {
         text: Some(text),
         color,
@@ -80,7 +78,7 @@ pub(super) fn label<'a>(
 
 pub(super) fn set_label(
     widget: &mut Widget,
-    label: BarLabel<'_>,
+    label: BarLabel,
     ops: &mut Vec<Op>,
 ) {
     let BarLabel { text, color } = label;
@@ -91,10 +89,9 @@ pub(super) fn set_label(
         });
         widget.text = Some(label);
     }
-    if widget.color.as_deref() != Some(&*color) {
-        let role = color.into_owned();
-        widget.color = Some(role.clone());
-        ops.push(Op::BarColor { role });
+    if widget.color.as_deref() != Some(color.as_str()) {
+        widget.color = Some(color.clone());
+        ops.push(Op::BarColor { role: color });
     }
 }
 

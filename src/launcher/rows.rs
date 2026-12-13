@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use super::Launcher;
 use crate::duration;
 use crate::i18n::tr;
+use crate::redraw::Redraw;
 use crate::timer::{self, Clock, Timer, message_or_label};
 
 /// Unlike `PublishedCache::follow`, this keeps the published list while a revision
@@ -13,9 +14,7 @@ pub(super) struct RowCache {
     revision: Option<i64>,
     state: Option<Value>,
     timers: Vec<Timer>,
-    tokens: Vec<(u64, bool)>,
-    deadlines: Vec<i64>,
-    last_now: i64,
+    redraw: Redraw<(u64, bool)>,
     time: String,
     date: String,
     rows: Vec<Value>,
@@ -33,45 +32,22 @@ struct QueryKey<'a> {
 impl RowCache {
     /// The remembered rows, when nothing a row shows has changed.
     ///
-    /// Only rows whose deadline has arrived are recomputed, and their fresh
-    /// tokens are kept either way, so the next query compares against the
-    /// times this one drew. The caller reads the key once and hands it in, so
-    /// a hit does not read the host's settings a second time.
-    ///
-    /// The revision check stays local, and differs from
-    /// [`crate::redraw::PublishedCache::follow`] on purpose: this cache keeps
-    /// the published list even while a revision answers for it, so a revision
-    /// the published list even while a revision answers for it, and keeps the
-    /// compared list only while no revision answers. A revision that
-    /// disappears counts as a change, as it does there, and a hit is only
-    /// possible when the rows would really repeat.
+    /// The tokens are recorded even on a token miss, so the next query compares
+    /// against the times this one drew. The caller reads the key once and hands
+    /// it in, so a hit does not read the host's settings a second time.
     fn cached_rows(&mut self, key: &QueryKey<'_>) -> Option<Vec<Value>> {
         if self.verb != key.verb
             || match (self.revision, key.revision) {
                 (Some(previous), Some(current)) => previous != current,
-                _ => {
-                    self.state.as_ref() != key.state
-                        || (self.revision.is_some() && key.revision.is_none())
-                }
+                _ => self.state.as_ref() != key.state,
             }
             || self.time != key.time
             || self.date != key.date
         {
             return None;
         }
-        if key.now < self.last_now {
-            return None;
-        }
-        let mut changed = false;
-        for (timer, (token, deadline)) in self
-            .timers
-            .iter()
-            .zip(self.tokens.iter_mut().zip(self.deadlines.iter_mut()))
-        {
-            changed = refresh_row(timer, token, deadline, key.now) || changed;
-        }
-        if !changed {
-            self.last_now = key.now;
+        record_time_tokens(&self.timers, key.now, self.redraw.begin());
+        if self.redraw.unchanged() {
             return Some(self.rows.clone());
         }
         None
@@ -201,52 +177,21 @@ fn action_row(
     )
 }
 
-/// The values a row's time text is built from, and the absolute time each
-/// stops describing it, so a redraw between changes recomputes nothing.
+/// Records the values a row's time text is built from, so a redraw can tell
+/// whether anything on screen would change.
 ///
 /// The flag marks a timer that still has more than a day to run, because the
-/// drawn text switches to days there, and the deadline caps at that switch
-/// as well as at the next coarse text change. A paused timer's remaining
-/// time never moves, so its deadline never comes due.
-fn time_token(timer: &Timer, now: i64) -> ((u64, bool), i64) {
-    let remaining = timer.remaining_ms(now);
-    let long = remaining > duration::WITHIN_A_DAY_MS;
-    let token = (duration::approx_token_ms(remaining), long);
-    if timer.paused {
-        return (token, i64::MAX);
-    }
-    let mut next = duration::next_coarse_change_ms(remaining);
-    if long {
-        let day_edge = remaining.saturating_sub(duration::WITHIN_A_DAY_MS);
-        next = Some(next.map_or(day_edge, |delay| delay.min(day_edge)));
-    }
-    (
-        token,
-        next.map_or(i64::MAX, |delay| now.saturating_add(delay)),
-    )
-}
-/// Refreshes one row token whose deadline arrived, keeping the fresh token
-/// and deadline either way; says whether the token moved.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the timer and the token and deadline it refreshes, plus the clock"
-)]
-fn refresh_row(
-    timer: &Timer,
-    token: &mut (u64, bool),
-    deadline: &mut i64,
+/// drawn text switches to days there.
+fn record_time_tokens(
+    timers: &[Timer],
     now: i64,
-) -> bool {
-    if now < *deadline {
-        return false;
+    tokens: &mut Vec<(u64, bool)>,
+) {
+    for timer in timers {
+        let remaining = timer.remaining_ms(now);
+        let long = remaining > duration::WITHIN_A_DAY_MS;
+        tokens.push((duration::approx_token_ms(remaining), long));
     }
-    let (fresh, fresh_deadline) = time_token(timer, now);
-    *deadline = fresh_deadline;
-    if *token == fresh {
-        return false;
-    }
-    *token = fresh;
-    true
 }
 
 #[expect(
@@ -287,12 +232,7 @@ fn rows_for(
     let mut timers = cache.take().map_or_else(Vec::new, |old| old.timers);
     timer::list_into(ctx, &mut timers);
     let mut tokens = Vec::with_capacity(timers.len());
-    let mut deadlines = Vec::with_capacity(timers.len());
-    for timer in &timers {
-        let (token, deadline) = time_token(timer, clock.now);
-        tokens.push(token);
-        deadlines.push(deadline);
-    }
+    record_time_tokens(&timers, clock.now, &mut tokens);
     let built: Vec<Value> = timers
         .iter()
         .filter(|timer| paused.is_none_or(|want| timer.paused == want))
@@ -306,11 +246,9 @@ fn rows_for(
     *cache = Some(RowCache {
         verb: verb.to_owned(),
         revision,
-        state: revision.is_none().then(|| state.cloned()).flatten(),
+        state: state.cloned(),
         timers,
-        tokens,
-        deadlines,
-        last_now: clock.now,
+        redraw: Redraw::showing(tokens),
         time: clock.time.into_owned(),
         date: clock.date.into_owned(),
         rows: rows.clone(),

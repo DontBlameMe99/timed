@@ -12,6 +12,15 @@ pub struct Redraw<T> {
 }
 
 impl<T> Redraw<T> {
+    /// A cache for a picture these tokens already describe, which is how a
+    /// cache starts when its first pass builds rather than reuses.
+    #[must_use]
+    pub const fn showing(shown: Vec<T>) -> Self {
+        Self {
+            shown,
+            filling: Vec::new(),
+        }
+    }
     /// The buffer this pass fills, cleared and ready for its tokens.
     pub fn begin(&mut self) -> &mut Vec<T> {
         self.filling.clear();

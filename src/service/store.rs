@@ -189,119 +189,49 @@ fn timer_value(timer: &Timer) -> Value {
     Value::Object(object)
 }
 
-/// The list in the file's own spelling, written straight into one string.
+/// The list in the file's own spelling.
 ///
 /// The keys run in the order the old value round trip sorted them, so a file
 /// this writes reads byte for byte like one that round trip wrote, and the
 /// saved copy compares equal against either.
+#[derive(serde::Serialize)]
+struct StoredList<'a> {
+    timers: Vec<StoredTimer<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct StoredTimer<'a> {
+    #[serde(rename = "endsAt", skip_serializing_if = "Option::is_none")]
+    ends_at: Option<i64>,
+    id: &'a str,
+    label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    paused: bool,
+    #[serde(rename = "remainingMs", skip_serializing_if = "Option::is_none")]
+    paused_ms: Option<i64>,
+    seconds: i64,
+}
+
+impl<'a> From<&'a Timer> for StoredTimer<'a> {
+    fn from(timer: &'a Timer) -> Self {
+        Self {
+            ends_at: timer.ends_at,
+            id: &timer.id,
+            label: &timer.label,
+            message: timer.message.as_deref(),
+            paused: timer.paused,
+            paused_ms: timer.paused_ms,
+            seconds: timer.seconds,
+        }
+    }
+}
+
 fn encode_timers(timers: &[Timer]) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(
-        timers.len().saturating_mul(96).saturating_add(16),
-    );
-    out.push_str("{\"timers\":[");
-    for (index, timer) in timers.iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        out.push('{');
-        let mut first = true;
-        if let Some(ends_at) = timer.ends_at {
-            field(&mut out, &mut first, "\"endsAt\":");
-            let _ = write!(out, "{ends_at}");
-        }
-        field(&mut out, &mut first, "\"id\":");
-        push_json_string(&mut out, &timer.id);
-        field(&mut out, &mut first, "\"label\":");
-        push_json_string(&mut out, &timer.label);
-        if let Some(message) = &timer.message {
-            field(&mut out, &mut first, "\"message\":");
-            push_json_string(&mut out, message);
-        }
-        field(&mut out, &mut first, "\"paused\":");
-        out.push_str(if timer.paused { "true" } else { "false" });
-        if let Some(paused_ms) = timer.paused_ms {
-            field(&mut out, &mut first, "\"remainingMs\":");
-            let _ = write!(out, "{paused_ms}");
-        }
-        field(&mut out, &mut first, "\"seconds\":");
-        let _ = write!(out, "{}", timer.seconds);
-        out.push('}');
-    }
-    out.push_str("]}");
-    out
-}
-
-fn field(out: &mut String, first: &mut bool, key: &str) {
-    if !*first {
-        out.push(',');
-    }
-    *first = false;
-    out.push_str(key);
-}
-
-/// One string with the escapes a JSON writer owes it. Clean runs between
-/// escapes copy across in one push.
-fn push_json_string(out: &mut String, text: &str) {
-    out.push('"');
-    let mut chunk = 0_usize;
-    for (index, byte) in text.bytes().enumerate() {
-        let escaped = match byte {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            0x08 => "\\b",
-            0x0c => "\\f",
-            0x00..=0x1f => {
-                push_chunk(out, text, chunk, index);
-                out.push_str("\\u00");
-                out.push(hex_digit(byte >> 4));
-                out.push(hex_digit(byte & 0x0f));
-                chunk = index.saturating_add(1);
-                continue;
-            }
-            _ => continue,
-        };
-        push_chunk(out, text, chunk, index);
-        out.push_str(escaped);
-        chunk = index.saturating_add(1);
-    }
-    push_chunk(out, text, chunk, text.len());
-    out.push('"');
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the output, the text, and the clean run's bounds"
-)]
-fn push_chunk(out: &mut String, text: &str, from: usize, to: usize) {
-    if let Some(part) = text.get(from..to) {
-        out.push_str(part);
-    }
-}
-
-const fn hex_digit(nibble: u8) -> char {
-    match nibble {
-        0 => '0',
-        1 => '1',
-        2 => '2',
-        3 => '3',
-        4 => '4',
-        5 => '5',
-        6 => '6',
-        7 => '7',
-        8 => '8',
-        9 => '9',
-        10 => 'a',
-        11 => 'b',
-        12 => 'c',
-        13 => 'd',
-        14 => 'e',
-        _ => 'f',
-    }
+    let stored = StoredList {
+        timers: timers.iter().map(StoredTimer::from).collect(),
+    };
+    serde_json::to_string(&stored).unwrap_or_default()
 }
 
 pub(super) fn flush_due(

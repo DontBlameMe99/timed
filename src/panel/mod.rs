@@ -46,44 +46,9 @@ struct PanelMemo {
     deadlines: Vec<i64>,
     scratch_tokens: Vec<(u64, u64)>,
     scratch_deadlines: Vec<i64>,
-    sigs: Vec<RowSig>,
-    scratch_sigs: Vec<RowSig>,
     texts: RowTexts,
     valid_until: Option<i64>,
     last_now: Option<i64>,
-}
-
-/// The timer numbers a row's tokens and deadline were computed from. A row
-/// whose numbers did not move keeps its token and deadline across a state
-/// change that only relabeled it.
-#[derive(Clone, Copy, PartialEq)]
-struct RowSig {
-    seconds: i64,
-    ends_at: Option<i64>,
-    paused_ms: Option<i64>,
-    paused: bool,
-}
-
-impl RowSig {
-    const fn of(timer: &Timer) -> Self {
-        Self {
-            seconds: timer.seconds,
-            ends_at: timer.ends_at,
-            paused_ms: timer.paused_ms,
-            paused: timer.paused,
-        }
-    }
-}
-
-/// Whether every row still carries the numbers its token was computed from.
-fn sigs_match(panel: &Panel) -> bool {
-    panel.memo.sigs.len() == panel.memo.timers.len()
-        && panel
-            .memo
-            .sigs
-            .iter()
-            .zip(&panel.memo.timers)
-            .all(|(sig, timer)| *sig == RowSig::of(timer))
 }
 
 impl Panel {
@@ -107,8 +72,6 @@ impl Panel {
                 deadlines: Vec::new(),
                 scratch_tokens: Vec::new(),
                 scratch_deadlines: Vec::new(),
-                sigs: Vec::new(),
-                scratch_sigs: Vec::new(),
                 texts: RowTexts::new(),
                 valid_until: None,
                 last_now: None,
@@ -137,9 +100,8 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
         return false;
     }
     let forced = ctx.event != "render";
-    let (display_changed, colors_changed) = sync_display_inputs(panel, view);
-    let forced_render = forced || state_changed || display_changed;
-    if forced_render {
+    let display_changed = sync_display_inputs(panel, view);
+    if forced || state_changed || display_changed {
         panel.memo.valid = false;
     }
     let window_open = panel
@@ -156,24 +118,18 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
 
     let now = view.clock.now;
     let monotonic = panel.memo.last_now.is_none_or(|last| now >= last);
-    if monotonic
-        && rows_aligned(panel)
-        && sigs_match(panel)
-        && !colors_changed
-        && (panel.memo.valid || forced_render)
-    {
-        // The nearest recorded change has arrived, or a forced pass asks for
-        // a fresh tree anyway. Only the rows that were due can draw
-        // differently, so only they are recomputed; the rest still draw what
-        // the tokens on record say. A forced pass still renders below.
+    if panel.memo.valid && monotonic && rows_aligned(panel) {
+        // The nearest recorded change has arrived. Only the rows that were
+        // due can draw differently, so only they are recomputed; the rest
+        // still draw what the tokens on record say.
         let unchanged = due_rows_unchanged(panel, view);
         panel.memo.valid = true;
-        return unchanged && !forced_render;
+        return unchanged;
     }
 
-    // A backward clock or unaligned caches record every row and compare
-    // against the tokens on record, then keep the new ones so the next pass
-    // compares against what this one drew.
+    // A forced pass, a backward clock, or unaligned caches record every row
+    // and compare against the tokens on record, then keep the new ones so
+    // the next pass compares against what this one drew.
     let was_valid = panel.memo.valid;
     let changed = record_all(panel, view);
     if was_valid && !changed {
@@ -189,7 +145,7 @@ const fn rows_aligned(panel: &Panel) -> bool {
 }
 /// Follows the theme, the shell's formats, and the input box, and says whether
 /// any of them changed since the last render.
-fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> (bool, bool) {
+fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     let clock = view.clock;
     let memo = &mut panel.memo;
 
@@ -214,10 +170,7 @@ fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> (bool, bool) {
         memo.error.clone_from(&panel.error);
     }
 
-    (
-        colors_changed || formats_changed || controls_changed,
-        colors_changed,
-    )
+    colors_changed || formats_changed || controls_changed
 }
 
 fn record_all(panel: &mut Panel, view: &View<'_>) -> bool {
@@ -226,7 +179,6 @@ fn record_all(panel: &mut Panel, view: &View<'_>) -> bool {
     let memo = &mut panel.memo;
     memo.scratch_tokens.clear();
     memo.scratch_deadlines.clear();
-    memo.scratch_sigs.clear();
     let mut earliest = i64::MAX;
     for timer in &memo.timers {
         let (step_token, detailed, delay) = row_values(timer, now, use_urgency);
@@ -234,12 +186,10 @@ fn record_all(panel: &mut Panel, view: &View<'_>) -> bool {
         let deadline = delay.map_or(i64::MAX, |next| now.saturating_add(next));
         earliest = earliest.min(deadline);
         memo.scratch_deadlines.push(deadline);
-        memo.scratch_sigs.push(RowSig::of(timer));
     }
     let changed = memo.scratch_tokens != memo.row_tokens;
     mem::swap(&mut memo.scratch_tokens, &mut memo.row_tokens);
     mem::swap(&mut memo.scratch_deadlines, &mut memo.deadlines);
-    mem::swap(&mut memo.scratch_sigs, &mut memo.sigs);
     memo.valid_until = Some(earliest);
     memo.last_now = Some(now);
     changed

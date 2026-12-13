@@ -1,5 +1,3 @@
-//! Test contexts: a plugin request without the bridge.
-
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -48,13 +46,11 @@ pub fn context(
     )
 }
 
-/// A context with empty config, state, and host.
 #[must_use]
 pub fn empty(event: &str) -> Context {
     context(event, json!({}), json!({}), json!({}))
 }
 
-/// A running timer with ten minutes left, for tests that draw one.
 #[must_use]
 pub fn running_timer() -> Timer {
     Timer {
@@ -68,7 +64,6 @@ pub fn running_timer() -> Timer {
     }
 }
 
-/// The host snapshot the widget, panel, and bench tests draw against.
 #[must_use]
 pub fn host(now: i64) -> Value {
     json!({
@@ -94,7 +89,6 @@ pub fn host(now: i64) -> Value {
     })
 }
 
-/// The widget settings every entry test starts from.
 #[must_use]
 pub fn widget_config() -> Value {
     json!({

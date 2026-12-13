@@ -1,11 +1,3 @@
-//! When the widget's next pass is due.
-//!
-//! The bar repaints on the host's clock, so most passes find nothing new.
-//! Rather than poll at a fixed rate, the widget asks for the delay after which
-//! something it shows could move: the remaining time text, the urgency color,
-//! or a step of the ring. This file picks that delay and keeps the request it
-//! last sent, so the same interval is not pushed twice.
-
 use noctalia_rs::Op;
 
 use super::Widget;
@@ -14,16 +6,10 @@ use super::ring::RING_STEPS;
 use crate::timer::Timer;
 use crate::urgency;
 
-/// The shortest interval the host is asked for, so a fast timer cannot spin the
-/// bar.
 const MIN_INTERVAL_MS: i64 = 1_000;
-/// How long a list without a running timer waits: a paused timer's text cannot
-/// move on its own.
 const IDLE_INTERVAL_MS: i64 = 60_000;
-/// How long a hidden bar waits before it asks for the timer list again.
 pub(super) const HIDDEN_INTERVAL_MS: i64 = 86_400_000;
 
-/// Asks the host to wake the widget again in `ms`, once per change.
 pub(super) fn set_interval(widget: &mut Widget, ms: i64, ops: &mut Vec<Op>) {
     if widget.interval == Some(ms) {
         return;
@@ -32,18 +18,12 @@ pub(super) fn set_interval(widget: &mut Widget, ms: i64, ops: &mut Vec<Op>) {
     ops.push(Op::set_interval(ms.unsigned_abs()));
 }
 
-/// Whether any running timer still has time left. An already-ended timer
-/// already reads its final text, so time alone cannot move it.
 fn live_timers(timers: &[Timer], now: i64) -> bool {
     timers
         .iter()
         .any(|timer| !timer.paused && timer.remaining_ms(now) > 0)
 }
 
-/// The raw delay from the earliest flip instant a render cache already
-/// recorded, instead of recomputing every timer's next change. The flip
-/// instant is absolute, so subtracting the clock gives the same delay the
-/// full recompute would find for the timers it covers.
 #[expect(
     clippy::too_many_arguments,
     reason = "the earliest flip, timer list, display settings, clock, and render mode"
@@ -63,8 +43,6 @@ pub(super) fn raw_delay_from_earliest(
     Some(nearest_delay(delay, timers, config, now, fallback))
 }
 
-/// Folds the nearest timer's ring step and urgency threshold into a delay
-/// the per-timer changes already narrowed down.
 #[expect(
     clippy::too_many_arguments,
     reason = "the delay so far, timer list, display settings, clock, and render mode"
@@ -95,14 +73,11 @@ fn nearest_delay(
     delay
 }
 
-/// The interval to ask the host for, from the raw delay. The hidden-idle
-/// case never reaches here: its pass asks for the hidden interval directly.
 pub(super) fn select_interval(raw: Option<i64>) -> i64 {
     raw.map_or(IDLE_INTERVAL_MS, |delay| {
         delay.clamp(MIN_INTERVAL_MS, HIDDEN_INTERVAL_MS)
     })
 }
-/// Milliseconds until the nearest timer's ring step changes.
 pub(super) fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
     timer.next_fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
 }

@@ -1,13 +1,5 @@
-//! Reading a duration out of text.
-//!
-//! The launcher query, the IPC payload and the panel's new-timer field all
-//! accept the documented unit shorthand plus an optional message.
-
 use super::{DAY, HOUR, MAX_SECONDS, MINUTE, YEAR};
 
-/// The units, largest first. A number without a unit takes the next smaller
-/// one, and a lone number means minutes. Values are scaled by
-/// `FRACTION_SCALE`, so eighteen decimals fit exactly.
 const UNITS: [(char, i64); 5] = [
     ('y', YEAR),
     ('d', DAY),
@@ -26,7 +18,6 @@ fn unit_seconds(unit: char) -> Option<i64> {
         .map(|(_, seconds)| *seconds)
 }
 
-/// The unit a bare number takes after `unit`: the next smaller one.
 fn next_unit(unit: char) -> Option<char> {
     let index = UNITS.iter().position(|(name, _)| *name == unit)?;
     UNITS.get(index.saturating_add(1)).map(|(name, _)| *name)
@@ -65,9 +56,6 @@ pub fn parse(input: &str) -> Option<i64> {
     i64::try_from(seconds).ok()
 }
 
-/// Splits launcher or IPC text into a duration and an optional message.
-/// The whole text wins when it parses as a duration, so spaced formats still
-/// work. Otherwise the first word is the duration and the rest is the message.
 #[must_use]
 pub fn split(text: &str) -> Option<(i64, Option<String>)> {
     let input = text.trim();
@@ -91,9 +79,6 @@ const fn is_separator(byte: u8) -> bool {
     byte == b'.' || byte == b','
 }
 
-/// The unit written after the number that ends at `index`, and the index just
-/// past it. A bare number falls back to the next smaller unit, and a lone
-/// number means minutes.
 fn unit_after_number(
     bytes: &[u8],
     index: usize,
@@ -143,8 +128,6 @@ fn read_number(bytes: &[u8], index: &mut usize) -> Option<i128> {
         .checked_add(fraction.checked_mul(factor)?)
 }
 
-/// Reads up to eighteen decimals as a fraction of a unit, with the factor that
-/// scales it to `FRACTION_SCALE`.
 fn read_fraction(bytes: &[u8], index: &mut usize) -> Option<(i128, i128)> {
     let mut at = index.saturating_add(1);
     let mut fraction: i128 = 0;

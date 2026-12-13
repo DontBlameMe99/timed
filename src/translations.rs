@@ -1,6 +1,3 @@
-//! User-facing strings, keyed by the ids the manifest and the entries
-//! read.
-
 const DURATION_TIMER: &str = "{duration} timer";
 const INVALID_DURATION: &str = "Invalid duration";
 const PAUSE: &str = "Pause";

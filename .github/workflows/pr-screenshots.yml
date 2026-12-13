@@ -38,7 +38,6 @@ jobs:
         run: python3 .github/scripts/check_pr_screenshots.py "$RUNNER_TEMP/changed-files.txt"
 
       - name: Sync missing media comment
-        # Fork pull requests get a read-only token, so they only warn in the log.
         if: >-
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.actor != 'dependabot[bot]'

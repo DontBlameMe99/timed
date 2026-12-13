@@ -1,22 +1,11 @@
-//! The notification a finished timer posts.
-//!
-//! A `notify` op asks the shell for a toast, and the shell gives a plugin toast
-//! one fixed timeout, so a timer that ends while the screen is off scrolls away
-//! unread. The shell's IPC takes that timeout, and `0` keeps the toast until it
-//! is dismissed, so the completion is posted through the IPC instead.
-//!
-//! The command, its reply, and the payload are all outside this plugin's
-//! control, so a refused or unavailable post falls back to the toast: a timer
-//! that ends silently is worse than one that scrolls away.
-
+//! The shell gives a plugin toast one fixed timeout, so completion posts through IPC,
+//! where timeout `0` keeps the toast until dismissed. A refused post falls back to the toast.
 use std::process::{Command, Stdio};
 
 use serde_json::json;
 
-/// The application the notification is filed under.
 const APP_NAME: &str = "Timed";
 
-/// Posts the completion through the shell, and reports whether it was accepted.
 #[must_use]
 pub(super) fn post(title: &str, body: &str) -> bool {
     Command::new("noctalia")
@@ -29,8 +18,6 @@ pub(super) fn post(title: &str, body: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// The payload `notification-show` reads: the timer's text, and the timeout
-/// that keeps the toast on screen.
 fn payload(title: &str, body: &str) -> String {
     json!({
         "app_name": APP_NAME,

@@ -1,6 +1,3 @@
-//! End-to-end test of the built plugin: the same spool protocol, entry
-//! dispatch, state channel, and persistence the Noctalia bridge uses.
-
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Lines};
@@ -47,9 +44,6 @@ impl Helper {
     fn start_with_dirs(data: &Path, spool: &Path) -> Self {
         fs::create_dir_all(data).expect("data dir");
         fs::create_dir_all(spool).expect("spool dir");
-        // A finished timer posts through the shell's CLI, so the helper gets a
-        // PATH of its own: the fallback toast is what these tests see, and a
-        // test that wants the CLI writes a stub into the same directory.
         let bin = data.parent().expect("root").join("bin");
         fs::create_dir_all(&bin).expect("bin dir");
         let mut child = Command::new(env!("CARGO_BIN_EXE_timed"))
@@ -153,8 +147,6 @@ impl Drop for Helper {
     }
 }
 
-/// The shared host snapshot without a state version, so these tests follow
-/// the no-revision compare path in the render caches.
 fn host() -> Value {
     let mut host = test_context::host(NOW);
     if let Some(object) = host.as_object_mut() {
@@ -283,7 +275,6 @@ fn service_publishes_persists_and_notifies() {
     .expect("json");
     assert_eq!(saved["timers"][0]["id"], json!("1800000000000"));
 
-    // A shell restart reloads the saved timer and does not start it again.
     drop(helper);
     let mut helper = Helper::start(&root);
     helper.host["timed_last_command"] = json!(NOW);
@@ -297,7 +288,6 @@ fn service_publishes_persists_and_notifies() {
     assert_eq!(timers(&ops).expect("reloaded")[0]["id"], published[0]["id"]);
     assert!(!ops.iter().any(|op| op["op"] == json!("log")));
 
-    // A pending host snapshot command applies on load without asking the shell.
     drop(helper);
     let mut helper = Helper::start(&root);
     helper.host["timed_command"] =
@@ -317,7 +307,6 @@ fn service_publishes_persists_and_notifies() {
             .len(),
         2
     );
-    // The timer expires: the tick notifies with the stored message.
     let expired = json!({
         "timers": [{
             "id": "old",
@@ -364,12 +353,6 @@ fn service_exit_persists_an_expiry_handled_in_the_same_pass() {
     let published = timers(&ops).expect("published");
     assert_eq!(published.as_array().expect("array").len(), 1);
 
-    // The timer finishes in the same pass that exits. The removal must
-    // reach the file before the process goes away, or the restart would
-    // resurrect the timer and notify twice. This isolates the post-commit
-    // flush only while the calls above land inside the 100ms write window;
-    // a longer stall writes through the commit path instead and the
-    // assertion still passes, just less sharply.
     let ops = helper.now(NOW + 61_000).call("service", "exit", json!({}));
     assert!(ops.iter().any(|op| op["op"] == json!("notify")
         && op["body"] == json!("tea")));
@@ -400,8 +383,6 @@ fn service_stop_persists_synchronously_inside_the_write_window() {
         json!({ "id": "command", "args": [start] }),
     );
 
-    // A removal inside the debounce window still writes now: shutdown may
-    // end the process before the exit flush or the next event.
     let stop_all = json!({ "action": "stop-all", "n": NOW + 1 });
     helper.state(json!({}), json!(null)).call(
         "service",
@@ -697,7 +678,6 @@ fn a_finished_timer_posts_a_toast_that_stays() {
     let root = scratch("notify-persistent");
     let mut helper = Helper::start(&root);
 
-    // Stands in for `noctalia`, recording the arguments the service passes.
     let recorded = root.join("bin/recorded");
     let stub = root.join("bin/noctalia");
     fs::write(

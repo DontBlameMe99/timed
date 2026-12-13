@@ -1,5 +1,3 @@
-//! Shared timer state, persistence shape, and command channel.
-
 mod clock;
 mod commands;
 
@@ -16,24 +14,17 @@ pub use self::clock::{Clock, format_time};
 pub(crate) use self::commands::{saved_last_commands, seed_sequence};
 pub use self::commands::{send, start_command, stop_all_command, toggle_id};
 
-/// Key the service publishes the timer list to. This is the bridge's shared
-/// plugin state key, so every entry renders when the list changes.
+// `emit` checks COMMAND_KEY, LAST_COMMAND_KEY, and COLORS_KEY against their literals in
+// `src/emit/luau/snapshot.lua`, and STATE_KEY against the generated bridge.
+// Change both sides together.
 pub const STATE_KEY: &str = "timed.state";
 
-// The Luau side spells these three literally in `src/emit/luau/snapshot.lua`.
-// `emit` checks the literals against these constants before it writes
-// anything, so a rename on one side alone fails the emit instead of silently
-// stranding the entry on the old key. Change both sides together.
 pub const COMMAND_KEY: &str = "timed.command";
 pub const LAST_COMMAND_KEY: &str = "timed.lastCommand";
 pub const COLORS_KEY: &str = "timed.colors";
 
-/// The most timers that may run at once.
-///
-/// The shell drops any bridge line over 64 KiB. The panel's tree is the
-/// biggest line the plugin writes, about a kilobyte per row, so fifty rows
-/// with ordinary labels and messages fit. A long message can still grow a row
-/// past the line, and message length is the remaining unbounded input.
+/// The shell drops any bridge line over 64 KiB, and the panel tree is the biggest line
+/// written, at about a kilobyte per row, so 50 rows with ordinary text fit.
 pub const MAX_TIMERS: usize = 50;
 
 pub const FILE_NAME: &str = "timers.json";
@@ -64,7 +55,6 @@ pub struct Timer {
 }
 
 impl Timer {
-    /// A running timer ending at `ends_at`, with no paused remainder.
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -101,8 +91,6 @@ impl Timer {
         quotient(remaining.saturating_add(999), 1_000)
     }
 
-    /// The end time as the shell formats it: a clock for today, a date for a
-    /// timer that runs past a day.
     #[must_use]
     pub fn ends_at_text(&self, ctx: &Context, clock: &Clock) -> String {
         let format = if self.remaining_seconds(clock.now) >= DAY {
@@ -115,9 +103,6 @@ impl Timer {
         })
     }
 
-    /// Remaining fraction of the timer, quantized to `1 / steps` units and
-    /// rounded to the nearest step. The ring and the progress bar are drawn
-    /// from this, so a redraw happens only when the drawn value moves.
     #[must_use]
     pub fn fraction_step(&self, now: i64, steps: u16) -> u16 {
         self.fraction_step_ms(self.remaining_ms(now), steps)
@@ -170,7 +155,6 @@ impl Timer {
     }
 }
 
-/// Uses the timer's message, or the translated duration label.
 #[must_use]
 pub(crate) fn message_or_label(
     ctx: &Context,
@@ -183,23 +167,15 @@ pub(crate) fn message_or_label(
         .unwrap_or_else(|| tr(ctx, key, &[("duration", timer.label.clone())]))
 }
 
-/// Reads the published timer list.
-///
-/// The parse mirrors the derived `Deserialize` shape above field by field:
-/// `id` is required, the other fields take their defaults when absent, and
-/// any entry of the wrong shape fails the whole list back to empty. Reading
-/// the host `Value` directly keeps unchanged strings from being cloned twice
-/// the way a `from_value` round trip would.
 #[must_use]
+/// Mirrors the derived `Deserialize` defaults and whole-list rejection by hand, so
+/// unchanged strings are not cloned through a `from_value` round trip.
 pub fn list(ctx: &Context) -> Vec<Timer> {
     let mut timers = Vec::new();
     list_into(ctx, &mut timers);
     timers
 }
 
-/// Replaces `existing` with the published list, reusing the allocations of
-/// entries whose text did not move. A malformed list empties it, exactly as
-/// [`list`] returns an empty list for one.
 pub(crate) fn list_into(ctx: &Context, existing: &mut Vec<Timer>) {
     let Some(array) = ctx.state.get("timers").and_then(Value::as_array) else {
         existing.clear();
@@ -222,7 +198,6 @@ pub(crate) fn list_into(ctx: &Context, existing: &mut Vec<Timer>) {
     existing.append(&mut parsed);
 }
 
-/// One entry read without allocating, for a slot that already holds a timer.
 fn update_one(slot: &mut Timer, value: &Value) -> bool {
     let Some(fields) = fields_of(value) else {
         return false;
@@ -237,7 +212,6 @@ fn update_one(slot: &mut Timer, value: &Value) -> bool {
     true
 }
 
-/// One entry read into a fresh timer.
 fn parse_one(value: &Value) -> Option<Timer> {
     let fields = fields_of(value)?;
     Some(Timer {
@@ -251,8 +225,6 @@ fn parse_one(value: &Value) -> Option<Timer> {
     })
 }
 
-/// The borrowed fields of one entry, with the same defaults and rejections
-/// the derived `Deserialize` on [`Timer`] applies.
 struct Fields<'a> {
     id: &'a str,
     seconds: i64,
@@ -276,8 +248,6 @@ fn fields_of(value: &Value) -> Option<Fields<'_>> {
     })
 }
 
-/// A required-shape integer field: absent reads as none, a present value of
-/// any other type rejects the entry.
 fn int_field(
     object: &serde_json::Map<String, Value>,
     key: &str,
@@ -380,9 +350,6 @@ mod tests {
 
     #[test]
     fn list_matches_the_derived_parse() {
-        // The hand parser in `list` must agree with the derived
-        // `Deserialize` it replaced: same defaults, same whole-list
-        // rejection of a malformed entry.
         let cases = [
             json!({ "timers": [] }),
             json!({ "timers": [{ "id": "a", "seconds": 60, "label": "1m",

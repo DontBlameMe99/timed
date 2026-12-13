@@ -1,9 +1,3 @@
-//! The rows the launcher lists: one per timer action, plus the hints and the
-//! row that starts a new timer.
-//!
-//! The launcher redraws on every keystroke and every state event, so the rows
-//! are remembered along with the values they were built from.
-
 use noctalia_rs::Context;
 use serde_json::{Value, json};
 
@@ -12,11 +6,8 @@ use crate::i18n::tr;
 use crate::redraw::Redraw;
 use crate::timer::{self, Clock, Timer, message_or_label};
 
-/// The rows the last query produced, and the values they were built from.
-///
-/// A query repeats several times a second while a message is typed, and the
-/// host sends a state event for every tick, so a hit skips the translation
-/// lookups and the JSON build.
+/// Unlike `PublishedCache::follow`, this keeps the published list while a revision
+/// answers for it, so a disappearing revision is still caught by comparing the list.
 pub(super) struct RowCache {
     verb: String,
     revision: Option<i64>,
@@ -28,11 +19,6 @@ pub(super) struct RowCache {
     rows: Vec<Value>,
 }
 
-/// What a query asks for this pass: the verb it lists, the clock its rows would
-/// draw, and the published list behind them.
-///
-/// The caller reads it once and hands it to the cache, so a hit compares against
-/// the same values the rows were built from without reading the host again.
 struct QueryKey<'a> {
     verb: &'a str,
     now: i64,
@@ -43,19 +29,6 @@ struct QueryKey<'a> {
 }
 
 impl RowCache {
-    /// The remembered rows, when nothing a row shows has changed.
-    ///
-    /// The tokens are recorded even on a token miss, so the next query compares
-    /// against the times this one drew. The caller reads the key once and hands
-    /// it in, so a hit does not read the host's settings a second time.
-    ///
-    /// The revision check stays local, and differs from
-    /// [`crate::redraw::PublishedCache::follow`] on purpose: this cache keeps
-    /// the published list even while a revision answers for it, so a revision
-    /// that disappears is still caught by comparing the list, and a hit is only
-    /// possible when the rows would really repeat. The panel and the widget
-    /// drop the list while a revision is there, which is why their check needs
-    /// the extra clause and this one does not.
     fn cached_rows(&mut self, key: &QueryKey<'_>) -> Option<Vec<Value>> {
         if self.verb != key.verb
             || match (self.revision, key.revision) {
@@ -75,7 +48,6 @@ impl RowCache {
     }
 }
 
-/// "1 timer" or "3 timers", which the stop-all row shows as its subtitle.
 fn count_text(ctx: &Context, count: usize) -> String {
     if count == 1 {
         return tr(ctx, "launcher.one_timer", &[]);
@@ -87,7 +59,6 @@ fn count_text(ctx: &Context, count: usize) -> String {
     )
 }
 
-/// One launcher row. The start hint adds its `query` field after building.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per field a launcher row shows"
@@ -100,7 +71,6 @@ fn row(id: &str, title: &str, subtitle: &str, glyph: &str) -> Value {
         "glyph": glyph,
     })
 }
-/// Shown when a filter matches no timer, so the list is never blank.
 fn empty_row(ctx: &Context) -> Value {
     row(
         "empty",
@@ -110,8 +80,6 @@ fn empty_row(ctx: &Context) -> Value {
     )
 }
 
-/// Shown for an empty query: there is nothing to list, so the row explains how
-/// to start a timer.
 fn start_hint_row(ctx: &Context) -> Value {
     let mut hint = row(
         "new",
@@ -125,8 +93,6 @@ fn start_hint_row(ctx: &Context) -> Value {
     hint
 }
 
-/// The row that starts the timer the query describes, or the one that says the
-/// query is not a duration.
 pub(super) fn start_row(ctx: &Context, query: &str) -> Value {
     let Some((seconds, message)) = duration::split(query) else {
         return row(
@@ -155,8 +121,6 @@ pub(super) fn start_row(ctx: &Context, query: &str) -> Value {
     )
 }
 
-/// One timer's row for one verb, saying when the timer ends or, while paused,
-/// where it stopped.
 #[expect(
     clippy::too_many_arguments,
     reason = "the context, verb, timer, and clock"
@@ -202,11 +166,6 @@ fn action_row(
     )
 }
 
-/// Records the values a row's time text is built from, so a redraw can tell
-/// whether anything on screen would change.
-///
-/// The flag marks a timer that still has more than a day to run, because the
-/// drawn text switches to days there.
 fn record_time_tokens(
     timers: &[Timer],
     now: i64,
@@ -219,8 +178,6 @@ fn record_time_tokens(
     }
 }
 
-/// The rows for one verb, reusing the cached rows while the timers, the state
-/// revision, and the two clock formats still match.
 #[expect(
     clippy::too_many_arguments,
     reason = "the context, verb, pause filter, and row cache"
@@ -231,9 +188,6 @@ fn rows_for(
     paused: Option<bool>,
     cache: &mut Option<RowCache>,
 ) -> Vec<Value> {
-    // The cache check compares borrowed format strings, so a hit allocates
-    // no clock; the owned clock is read only on the miss path that builds
-    // rows from it.
     let now = ctx.now_ms;
     let time = ctx
         .setting("shell.time_format")
@@ -283,8 +237,6 @@ fn rows_for(
     rows
 }
 
-/// The rows a query shows: the start hint for an empty query, one action row
-/// per timer for a verb, and the start row for anything else.
 pub(super) fn rows(
     ctx: &Context,
     text: &str,
@@ -393,8 +345,6 @@ mod tests {
         );
     }
 
-    /// The start row and activation must agree on every query (#25, #37):
-    /// what the row promises to start is what activating it starts.
     #[test]
     #[expect(
         clippy::excessive_nesting,

@@ -8,8 +8,6 @@ on:
 permissions:
   contents: read
 
-# workflow_run has a write token even for fork pull requests, but it must never
-# run code from the measured commit. Only the gate script is checked out here.
 jobs:
   audit:
     name: Compare and publish
@@ -28,12 +26,13 @@ jobs:
       group: performance-audit-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: true
     steps:
+      # workflow_run runs with a write token even for forks, so never check out measured code.
+      # Only the gate script comes from the default branch here.
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: .github/scripts
           persist-credentials: false
-
 
       - id: resolve
         uses: actions/github-script@v8
@@ -115,7 +114,6 @@ jobs:
           fi
           rc=0
           python3 .github/scripts/performance.py compare "${args[@]}" || rc=$?
-          # Fork runs measure the same code with a read-only token, so their numbers count. The comment says where they came from.
           if [ -f "$AUDIT_DIR/comment.md" ] && [ "${{ steps.resolve.outputs.fork }}" = 'true' ]; then
             printf '\nMeasured from a fork. The numbers are self-reported, so check the pull request for changes to the benchmark before trusting them.\n' >> "$AUDIT_DIR/comment.md"
           fi
@@ -232,7 +230,6 @@ jobs:
       group: performance-floors
       cancel-in-progress: false
     steps:
-      # This job pushes the floors branch, so the checkout keeps its token.
       - uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts

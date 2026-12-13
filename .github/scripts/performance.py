@@ -36,10 +36,8 @@ CASES = (
     "service_tick",
     "service_commit",
 )
-# Declared median budgets in microseconds per op, keyed by timer count.
-# service_commit has no 0-timer workload because there is nothing to commit.
-# Budgets can only be tightened: the floor keeps the smallest budget ever
-# declared or recorded for a workload.
+# Median budgets in microseconds per op, keyed by timer count. They can only tighten:
+# the floor keeps the smallest budget ever declared or recorded for a workload.
 BUDGETS_US = {
     0: {
         "widget_tick": 3,
@@ -72,15 +70,12 @@ BUDGETS_US = {
     },
 }
 
-
 def workload_name(case, timers):
     return f"{case}/{timers}"
-
 
 def criterion(case, timers):
     noun = "timer" if timers == 1 else "timers"
     return f"{case.replace('_', ' ')} with {timers} {noun}"
-
 
 WORKLOADS = {}
 for _timers in sorted(BUDGETS_US):
@@ -95,7 +90,6 @@ for _timers in sorted(BUDGETS_US):
             "warmup": WARMUP,
         }
 
-
 def workload_hash():
     definitions = [
         {"name": name, **WORKLOADS[name]} for name in sorted(WORKLOADS)
@@ -103,14 +97,11 @@ def workload_hash():
     encoded = json.dumps(definitions, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
-
 class Invalid(Exception):
     pass
 
-
 def fail(message):
     raise Invalid(message)
-
 
 def finite(value, label, minimum=0.0):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -119,14 +110,11 @@ def finite(value, label, minimum=0.0):
         fail(f"{label} must be finite and >= {minimum}")
     return float(value)
 
-
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
-
 def write_json(path, value):
     Path(path).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
 
 def validate_raw(report, label="report"):
     if not isinstance(report, dict):
@@ -150,7 +138,6 @@ def validate_raw(report, label="report"):
     for key in ("median", "p95", "p99"):
         finite(stats.get(key), f"{label}.stats.{key}", 1e-9)
     return report
-
 
 def validate_aggregate(value, label="aggregate"):
     if not isinstance(value, dict):
@@ -191,7 +178,6 @@ def validate_aggregate(value, label="aggregate"):
         finite(result.get("noise_percent"), f"{prefix}.noise_percent")
     return value
 
-
 def validate_floor(value, label="floor"):
     if not isinstance(value, dict):
         fail(f"{label} must be an object")
@@ -226,10 +212,8 @@ def validate_floor(value, label="floor"):
                 fail(f"{label}.metrics.{name}.{key} must be a non-negative integer")
     return value
 
-
 def empty_floor():
     return {"version": VERSION, "sha": "", "method": 0, "workload_hash": "", "budgets": {}, "metrics": {}}
-
 
 def read_floor(path):
     if not path:
@@ -238,13 +222,11 @@ def read_floor(path):
         fail(f"floor file not found: {path}")
     return validate_floor(read_json(path), path)
 
-
 def trusted_budgets(floor):
     budgets = {name: float(value) for name, value in floor.get("budgets", {}).items()}
     for name, record in floor.get("metrics", {}).items():
         budgets[name] = min(budgets.get(name, record["budget_us"]), record["budget_us"])
     return budgets
-
 
 def aggregate_rounds(rounds):
     """Combine one round of raw reports per workload into best and worst runs."""
@@ -285,9 +267,7 @@ def aggregate_rounds(rounds):
         "results": results,
     })
 
-
 RAW_NAME = re.compile(r"^([0-9a-f]{40})-(\d+)-([a-z_]+)-(\d+)\.json$")
-
 
 def aggregate_dir(raw_dir, out_dir, rounds=3):
     root = Path(raw_dir)
@@ -319,10 +299,8 @@ def aggregate_dir(raw_dir, out_dir, rounds=3):
             fail(f"{sha} has unexpected rounds")
         write_json(out / f"{sha}.json", aggregate_rounds(ordered))
 
-
 def result_map(report):
     return {item["name"]: item for item in report["results"]} if report else {}
-
 
 def regression(label, value, best, worst, own_best, own_worst):
     bound = worst if worst > 0 else best
@@ -340,7 +318,6 @@ def regression(label, value, best, worst, own_best, own_worst):
             "note": f"{label} {precise(value)}us is above the ceiling's worst run",
         }
     return None
-
 
 def compare(head, base=None, floor=None, ceilings=None):
     """Ceilings maps a workload name to its re-measured ceiling result."""
@@ -452,7 +429,6 @@ def compare(head, base=None, floor=None, ceilings=None):
         or any(row["status"] == "fail" for row in rows),
     }
 
-
 def precise(value):
     if value is None:
         return "n/a"
@@ -460,14 +436,11 @@ def precise(value):
         return f"{value:.3f}"
     return f"{value:.1f}" if value < 1000 else f"{value:.0f}"
 
-
 def microseconds(value):
     return "n/a" if value is None else f"{precise(value)}us"
 
-
 def signed(value):
     return "n/a" if value is None else f"{value:+.1f}%"
-
 
 def markdown(comparison):
     rows = comparison["rows"]
@@ -519,7 +492,6 @@ def markdown(comparison):
         "",
     ])
     return "\n".join(output)
-
 
 def record_floor(previous, head, sha, now, ceilings=None):
     """Record ceilings from a head measurement made beside the old ceilings.
@@ -579,7 +551,6 @@ def record_floor(previous, head, sha, now, ceilings=None):
         "metrics": metrics,
     })
 
-
 def load_ceilings(floor, ceiling_dir):
     ceilings = {}
     if not ceiling_dir:
@@ -599,7 +570,6 @@ def load_ceilings(floor, ceiling_dir):
             missing.append(name)
     return ceilings, missing
 
-
 def load_ceiling_reports(ceiling_dir):
     reports = {}
     if not ceiling_dir:
@@ -609,7 +579,6 @@ def load_ceiling_reports(ceiling_dir):
         if SHA.match(sha):
             reports[sha] = validate_aggregate(read_json(path), str(path))
     return reports
-
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -640,7 +609,6 @@ def parse_args(argv):
     record.add_argument("--ceilings")
     record.add_argument("--out", required=True)
     return parser.parse_args(argv)
-
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
@@ -697,7 +665,6 @@ def main(argv=None):
         write_json(args.out, record_floor(previous, head, args.sha, now, ceilings))
         return 0
     return 2
-
 
 if __name__ == "__main__":
     try:

@@ -1,11 +1,3 @@
-//! String lookup with a single allocation for the common case.
-//!
-//! `Context::tr` clones the template and allocates a new string for every
-//! parameter. Renders ask for the same small set of strings on every event, so
-//! that work is measurable. This helper builds the final string in one pass
-//! and falls back to the context's own substitution when a parameter value
-//! contains a placeholder, which keeps the sequential replacement semantics.
-
 use noctalia_rs::Context;
 use serde_json::Value;
 
@@ -19,14 +11,6 @@ fn lookup_template<'a>(ctx: &'a Context, key: &'a str) -> &'a str {
     value.and_then(Value::as_str).unwrap_or(key)
 }
 
-/// Whether the local renderer cannot do the job and the host's translator has
-/// to.
-///
-/// That is a template with no `{` at all, or a value that brings its own
-/// braces, which only the host replaces in sequence. The two checks are on the
-/// literal brace rather than on a complete placeholder: a template whose only
-/// brace is unmatched still goes through the local renderer, which copies it
-/// through unchanged.
 fn needs_host_translator(template: &str, params: &[(&str, String)]) -> bool {
     template.find('{').is_none()
         || params.iter().any(|(_, value)| value.contains('{'))

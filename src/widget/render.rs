@@ -1,11 +1,3 @@
-//! One widget pass as the ops the host applies: the color subscription, the bar
-//! visibility, the ring or its text fallback, the tooltip, and the interval.
-//!
-//! The order of these pushes is the order the bar repaints in, so a pass writes
-//! them the way it always has: publish the colors, decide whether the bar is
-//! there at all, draw the face, then say what the tooltip and the next wake-up
-//! are.
-
 use std::mem;
 
 use noctalia_rs::{Context, Op, Props, ui};
@@ -24,7 +16,6 @@ use crate::duration;
 use crate::timer::Timer;
 use crate::urgency::State;
 
-/// Draws one pass, unless the cache says the bar already shows it.
 pub(super) fn render(ctx: &Context, widget: &mut Widget) -> Vec<Op> {
     if memo_hit(ctx, widget) {
         return Vec::new();
@@ -81,8 +72,6 @@ fn render_timers(
     ops
 }
 
-/// The raw delay until anything drawn can move, reusing the earliest flip
-/// the memo pass recorded when the flips still line up with the timers.
 #[expect(
     clippy::too_many_arguments,
     reason = "the widget, timer list, settings, and clock a delay reads"
@@ -93,8 +82,6 @@ fn raw_delay_for(
     config: &Config,
     now: i64,
 ) -> Option<i64> {
-    // The memo pass always aligns the flips with the timers before a miss
-    // reaches this render, so the earliest flip is the loop result.
     let earliest = widget
         .memo
         .flips
@@ -104,9 +91,6 @@ fn raw_delay_for(
         .filter(|at| *at != i64::MAX);
     raw_delay_from_earliest(earliest, timers, config, now, widget.fallback)
 }
-/// Hides the bar when nothing runs and the settings ask for it, and parks the
-/// widget until the timer list has had time to change. Says whether it took the
-/// pass, which then has no face to draw.
 #[expect(
     clippy::too_many_arguments,
     reason = "the render state, the timer list, the settings, and the op sink"
@@ -126,7 +110,6 @@ fn hidden_idle(
     true
 }
 
-/// Draws the ring, or the text tree that stands in for it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the context, render state, drawn values, and op sink"
@@ -141,8 +124,6 @@ fn draw_face(
         fallback.config.show_progress && draw_ring(ctx, widget, fallback, ops);
     widget.fallback = !drawn;
     if !drawn {
-        // The text tree replaces the ring face, so a later ring pass has to
-        // send the image and the label again instead of trusting the dedups.
         widget.image_set = false;
         widget.text = None;
         widget.color = None;
@@ -150,8 +131,6 @@ fn draw_face(
     }
 }
 
-/// Writes the ring file and shows the image, or reports failure so the
-/// caller draws the text tree for this pass.
 #[expect(
     clippy::too_many_arguments,
     reason = "the context, render state, drawn values, and op sink"
@@ -170,7 +149,6 @@ fn draw_ring(
         colors: &config.colors,
     };
     if !widget.write_ring(ctx, &ring, ops) {
-        // Force the next pass to rebuild instead of trusting this pass's tokens.
         widget.memo.invalidate();
         return false;
     }
@@ -183,7 +161,6 @@ fn draw_ring(
     true
 }
 
-/// The values the text tree draws, which the ring shares where it can.
 struct Fallback<'a> {
     config: &'a Config,
     nearest: Option<&'a Timer>,

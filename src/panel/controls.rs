@@ -1,6 +1,3 @@
-//! The panel's own controls: the new-timer input, the error line under it, and
-//! the button presses the panel tree sends.
-
 use noctalia_rs::{Context, Op, Props, ui};
 use serde_json::{Value, json};
 
@@ -9,8 +6,6 @@ use crate::duration;
 use crate::i18n::tr;
 use crate::timer;
 
-/// The input row and, under it, the message for a duration the panel could not
-/// read.
 pub(super) fn footer(ctx: &Context, panel: &Panel) -> ui::UiNode {
     let mut children = vec![input_row(ctx, panel)];
     if let Some(error) = &panel.error {
@@ -48,8 +43,6 @@ fn input_row(ctx: &Context, panel: &Panel) -> ui::UiNode {
     )
 }
 
-/// Runs one button press. Row buttons become timer commands, so only the
-/// input box and the start button are answered here.
 pub(super) fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
     let name = ctx.payload_str("name").unwrap_or_default();
 
@@ -82,8 +75,6 @@ pub(super) fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
     }
 }
 
-/// Reads one payload argument as text. Numbers keep their own spelling and
-/// every other shape counts as an empty box.
 fn payload_text(ctx: &Context) -> String {
     match ctx.payload_arg(0) {
         Some(Value::String(value)) => value.clone(),
@@ -92,8 +83,6 @@ fn payload_text(ctx: &Context) -> String {
     }
 }
 
-/// Starts the timer the input box describes, or shows why the text is not a
-/// duration.
 fn start(ctx: &Context, panel: &mut Panel, text: &str) -> Vec<Op> {
     let Some((seconds, message)) = duration::split(text) else {
         panel.error = Some(tr(ctx, "panel.invalid", &[]));

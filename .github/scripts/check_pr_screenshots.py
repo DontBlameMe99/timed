@@ -15,8 +15,7 @@ CODE_SUFFIXES = {
 }
 CODE_NAMES = {"Dockerfile", "Justfile", "Makefile"}
 
-# A link to a media file counts even when the description does not embed it,
-# because GitHub renders attachment links as inline players.
+# Attachment links count as media, because GitHub renders them as inline players.
 MEDIA_SUFFIXES = {
     ".avif", ".gif", ".jpeg", ".jpg", ".m4v", ".mov", ".mp4", ".ogv",
     ".png", ".svg", ".webm", ".webp",
@@ -47,7 +46,6 @@ ATTACHMENT_URL = re.compile(
     r"|user-images\.githubusercontent\.com/)",
     re.IGNORECASE,
 )
-
 
 def visible_lines(body):
     """Drop comments and code that GitHub does not render as images."""
@@ -93,10 +91,8 @@ def visible_lines(body):
             fence = None
     return CODE_SPAN.sub("", "\n".join(kept))
 
-
 def normalized_label(label):
     return " ".join(label.strip().lower().split())
-
 
 def embedded_images(body):
     body = visible_lines(body)
@@ -126,7 +122,6 @@ def embedded_images(body):
             sources.append(source)
     return sources
 
-
 def media_links(body):
     """URLs in the description that point at an image, GIF or video."""
     links = []
@@ -140,7 +135,6 @@ def media_links(body):
             links.append(url)
     return links
 
-
 def showcase_media(body):
     """Distinct images, GIFs and videos the description shows or links."""
     media = embedded_images(body)
@@ -149,12 +143,10 @@ def showcase_media(body):
             media.append(url)
     return media
 
-
 def changed_code_files(path):
     files = [line.strip() for line in Path(path).read_text(encoding="utf-8").splitlines()]
     files = [name for name in files if name]
     return [name for name in files if Path(name).suffix.lower() in CODE_SUFFIXES or Path(name).name in CODE_NAMES]
-
 
 def report_missing_media(code_files):
     """Warn on the log and tell the workflow to comment on the pull request."""
@@ -168,7 +160,6 @@ def report_missing_media(code_files):
     if output:
         with open(output, "a", encoding="utf-8") as stream:
             stream.write("missing=true\n")
-
 
 def main():
     if len(sys.argv) != 2:
@@ -188,7 +179,6 @@ def main():
 
     report_missing_media(code_files)
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

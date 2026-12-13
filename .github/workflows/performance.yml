@@ -14,9 +14,6 @@ concurrency:
   group: performance-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Measurements run on the measured commit with a read-only token. Planning
-# uses the gate script from the default branch, and the trusted audit workflow
-# loads the trusted script again to aggregate, compare, and publish the result.
 jobs:
   plan:
     name: Plan variants
@@ -34,6 +31,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The gate script comes from the default branch, never the measured commit.
+      # Measurements run with a read-only token. The audit workflow loads the trusted script again.
       - name: Check gate
         uses: actions/checkout@v7
         with:
@@ -96,7 +95,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # Plain checkout on purpose. Check head below pins the measurement to the planned sha.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -119,8 +117,6 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # Every variant builds with the head bench harness, so a variant that
-      # predates the current harness flags still measures the same way.
       - name: Prepare variants
         env:
           HEAD_SHA: ${{ needs.plan.outputs.head }}
@@ -152,9 +148,6 @@ jobs:
             printf '%s %s\n' "$sha" "$RUNNER_TEMP/binaries/$sha" >> "$RUNNER_TEMP/binaries.tsv"
           done
 
-      # Every commit is measured in the same session, so runner speed cancels
-      # out between a head result and its ceiling. The workload list mirrors
-      # the declared workloads in .github/scripts/performance.py.
       - name: Measure
         run: |
           set -euo pipefail

@@ -1,6 +1,3 @@
-//! What the widget says: the configuration it reads, the bar label, the count
-//! badge, and the tooltip, plus the theme color helper they share.
-
 use noctalia_rs::{Context, Op, Props, ui};
 use serde_json::{Value, json};
 
@@ -34,8 +31,6 @@ impl Config {
     }
 }
 
-/// The badge and the ring share the timer's color, with one of its own while
-/// no timer is running.
 pub(super) fn badge_role<'a>(
     nearest: Option<&Timer>,
     now: i64,
@@ -47,14 +42,12 @@ pub(super) fn badge_role<'a>(
     )
 }
 
-/// The bar text and the color role it takes.
 pub(super) struct BarLabel {
     text: Option<String>,
     color: String,
 }
 
 impl BarLabel {
-    /// No text, in the default text color.
     pub(super) fn plain() -> Self {
         Self {
             text: None,
@@ -100,8 +93,6 @@ pub(super) fn set_label(
     }
 }
 
-/// The count the badge and the ring show. The ring has room for one digit, so
-/// anything past nine reads as "9+" in both.
 pub(super) fn count_text(count: usize) -> String {
     if count > 9 {
         "9+".to_owned()
@@ -127,17 +118,11 @@ pub(super) fn count_badge(count: usize, role: &str) -> ui::UiNode {
     )
 }
 
-/// What the tooltip lists: the timers and the clock they count down from.
 pub(super) struct Tooltip<'a> {
     pub(super) timers: &'a [Timer],
     pub(super) now: i64,
 }
 
-/// One cached tooltip row and everything it was built from. A row is reused
-/// only when every input matches, so a changed label or message rebuilds
-/// exactly the rows it touches instead of all of them. Translations are
-/// compiled into the plugin manifest, so they cannot change within a
-/// process and are not part of this key either.
 #[derive(Default)]
 pub(super) struct TooltipEntry {
     id: String,
@@ -193,9 +178,6 @@ pub(super) fn tooltip(
         return Some(Value::String(empty));
     }
 
-    // The drawn values decide the tooltip, so their tokens decide whether
-    // it moved. Formatting every value just to compare them against the
-    // last tooltip cost more than the comparison is worth.
     let mut tokens = Vec::with_capacity(timers.len().saturating_mul(2));
     for timer in timers {
         tokens
@@ -208,8 +190,6 @@ pub(super) fn tooltip(
             .iter()
             .zip(timers)
             .any(|(id, timer)| id != &timer.id);
-    // A label or message change moves neither token nor id, so the cached
-    // rows themselves have to agree before the tooltip can stay put.
     let entries_unchanged = widget.tooltip_cache.len() == timers.len()
         && widget
             .tooltip_cache
@@ -247,8 +227,6 @@ pub(super) fn tooltip(
     Some(Value::Array(rows))
 }
 
-/// One tooltip row for a timer at `now`: its title and drawn remaining
-/// time, in the shape the bar tooltip reads.
 fn tooltip_row(ctx: &Context, timer: &Timer, now: i64) -> Value {
     let value = if timer.paused {
         let left = duration::approx_detailed(timer.remaining_seconds(now));
@@ -262,8 +240,6 @@ fn tooltip_row(ctx: &Context, timer: &Timer, now: i64) -> Value {
     json!({ "key": title, "value": value })
 }
 
-/// The theme color behind `role`, or the hard-coded color when the shell does
-/// not theme it.
 pub(super) fn color<'a>(
     ctx: &'a Context,
     role: &str,

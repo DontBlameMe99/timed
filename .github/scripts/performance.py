@@ -554,7 +554,7 @@ def record_floor(previous, head, sha, now, ceilings=None):
             old
             and old.get("method") == head["method"]
             and all(old.get(key) == result[key] for key in ("samples", "batch", "warmup"))
-            and result["worst_median_us"] >= (anchor["median_us"] if anchor else old["median_us"])
+            and (anchor is None or result["worst_median_us"] >= anchor["median_us"])
         )
         if keep_old:
             metrics[name] = {**old, "budget_us": budget}

@@ -229,6 +229,13 @@ class RecordTests(unittest.TestCase):
         floor = performance.record_floor(previous, head, "a" * 40, "now", ceilings)
         self.assertEqual(floor["metrics"][name]["sha"], "a" * 40)
 
+    def test_record_keeps_ceiling_without_anchor(self):
+        name = "widget_tick/50"
+        previous = floor_with({name: record(name, "b" * 40, median_us=10.0, worst_median_us=11.0)})
+        head = aggregate({name: {"median_us": 8.0, "worst_median_us": 9.0}})
+        floor = performance.record_floor(previous, head, "a" * 40, "now")
+        self.assertEqual(floor["metrics"][name]["sha"], "b" * 40)
+
     def test_record_only_tightens_budgets(self):
         name = "widget_tick/50"
         previous = floor_with({}, budgets={name: 40.0})

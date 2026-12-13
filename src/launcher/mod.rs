@@ -1,14 +1,3 @@
-//! Timed launcher provider.
-//!
-//!   /timer 1h5      start a 1 hour 5 minute timer
-//!   /timer 1s4h     units may appear in any order
-//!   /timer 3h2s message   use the message in the notification
-//!   /timer          show how to start a new timer
-//!   /timer pause    list running timers to pause
-//!   /timer resume   list paused timers to resume
-//!   /timer stop     list timers to stop
-//!   /timer stop all stop every timer
-
 mod rows;
 
 use std::sync::Mutex;
@@ -22,8 +11,6 @@ use crate::timer;
 
 use self::rows::{RowCache, rows, start_row};
 
-/// The `/timer` provider's own state: its suppression flag, which drops the
-/// redraw a command causes, and the rows the last query listed.
 struct Launcher {
     suppressed: bool,
     cache: Option<RowCache>,
@@ -40,37 +27,24 @@ impl Launcher {
 
 static LAUNCHER: Mutex<Launcher> = Mutex::new(Launcher::new());
 
-/// The suppression flag of the other provider. The unprefixed handler answers
-/// different queries, so it keeps its own copy rather than sharing
-/// [`Launcher::suppressed`].
 static GLOBAL_SUPPRESSED: Mutex<bool> = Mutex::new(false);
 
-/// Echoes the query back with the rows it produced, which is the only
-/// launcher op a query sends.
 fn launcher_results(text: String, rows: Vec<Value>) -> Vec<Op> {
     vec![Op::LauncherResults { text, rows }]
 }
 
-/// Clears the suppression flag and reports whether this event is the redraw to
-/// drop.
-///
-/// Only the state events follow a command; a query arrives because the user
-/// typed, and always has to be answered.
 fn take_suppression(source: &str, suppressed: &mut bool) -> bool {
     let skip = source == "state" && *suppressed;
     *suppressed = false;
     skip
 }
 
-/// A command changes the state, so the event that follows is the stale redraw.
 const fn set_suppression(suppressed: &mut bool, ops: &[Op]) {
     *suppressed = !ops.is_empty();
 }
 
-/// Handles one launcher event.
-///
 /// # Errors
-/// The signature matches the entry contract; this handler does not fail.
+/// The signature matches the entry contract. This handler does not fail.
 pub fn update(ctx: &Context) -> Result<Vec<Op>> {
     match ctx.event.as_str() {
         "query" => {
@@ -86,19 +60,14 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
         "activate" => {
             let id = ctx.payload_str("id").unwrap_or_default();
             let ops = activate(ctx, &id);
-            // The original clears its query after sending a command so the
-            // following state change does not redraw stale rows.
             set_suppression(&mut lock(&LAUNCHER).suppressed, &ops);
             Ok(ops)
         }
         _ => Ok(Vec::new()),
     }
 }
-/// Handles one unprefixed launcher query when Timed is set to be always
-/// available.
-///
 /// # Errors
-/// The signature matches the entry contract; this handler does not fail.
+/// The signature matches the entry contract. This handler does not fail.
 pub fn global(ctx: &Context) -> Result<Vec<Op>> {
     match ctx.event.as_str() {
         "query" => {
@@ -127,10 +96,6 @@ pub fn global(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 
-/// Turns one activated row back into the command that row stands for.
-///
-/// A row id is the verb and the timer it applies to, or `start:seconds:message`
-/// for the start row; the hint rows activate nothing.
 fn activate(ctx: &Context, id: &str) -> Vec<Op> {
     if id == "new" || id == "empty" {
         return Vec::new();

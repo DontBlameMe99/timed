@@ -1,6 +1,3 @@
-//! The panel's drawn rows: the header, the empty state, and one row per
-//! timer.
-
 use std::sync::Arc;
 
 use noctalia_rs::{Context, Props, ui};
@@ -11,19 +8,11 @@ use crate::i18n::tr;
 use crate::timer::{Clock, Timer, message_or_label};
 use crate::urgency::{Colors, State};
 
-/// The parts of the render that come from the clock and the theme rather than
-/// from the timer list.
 pub(super) struct View<'a> {
     pub(super) colors: &'a Arc<Colors>,
     pub(super) clock: &'a Clock,
 }
 
-/// One row's drawn values, built only by a pass that is already drawing.
-///
-/// The change check in `mod.rs` runs first and compares the same state, step,
-/// and remaining time as bare numbers, because a skipped pass must not format
-/// text. The row only turns those numbers into the strings the tree needs, so
-/// it is built after the check, never for it.
 pub(super) struct Row<'a> {
     timer: &'a Timer,
     state: State,
@@ -34,12 +23,6 @@ pub(super) struct Row<'a> {
     subtitle: String,
 }
 
-/// Per-row texts a render would otherwise rebuild from the same inputs on
-/// every pass: the title follows the timer's message and label, the subtitle
-/// its end time and the chosen clock format, and the remaining time its
-/// token. Each entry keeps the inputs it was built from and only rebuilds
-/// when they move. Translations are compiled into the plugin manifest, so
-/// they cannot change within a process and are not part of the keys.
 #[derive(Default)]
 pub(super) struct RowTexts {
     entries: Vec<RowText>,
@@ -55,16 +38,12 @@ struct RowText {
     time: String,
 }
 
-/// What a title was built from: the message when the timer has one, else
-/// the label the translated title wraps.
 #[derive(PartialEq)]
 struct TitleKey {
     message: Option<String>,
     label: String,
 }
 
-/// What a subtitle was built from: the end time in the format the clock
-/// chose for it, or just the paused flag while a timer is paused.
 #[derive(PartialEq)]
 struct SubtitleKey {
     paused: bool,
@@ -182,9 +161,6 @@ impl RowText {
     }
 }
 
-/// Whether a cached subtitle was built from this timer at this clock. A
-/// paused subtitle reads only the paused flag; a running one also reads
-/// the end time and the format it was rendered in.
 fn subtitle_hit(key: &SubtitleKey, timer: &Timer, clock: &Clock) -> bool {
     if key.paused != timer.paused {
         return false;
@@ -209,8 +185,6 @@ fn subtitle_key(timer: &Timer, clock: &Clock) -> SubtitleKey {
         }
     }
 }
-/// The shell format an end time reads in: a date once the timer runs past
-/// a day, a clock time before that.
 fn end_format<'a>(timer: &Timer, clock: &'a Clock) -> &'a str {
     if timer.remaining_seconds(clock.now) >= duration::DAY {
         clock.date.as_str()
@@ -219,11 +193,6 @@ fn end_format<'a>(timer: &Timer, clock: &'a Clock) -> &'a str {
     }
 }
 
-/// The header row: the title, and the button that stops every timer.
-///
-/// The stop-all button is the only control up here and it appears only when
-/// there is more than one timer to stop, because stopping a single timer is the
-/// row's own stop button. This is the only place that rule lives.
 pub(super) fn header(ctx: &Context, count: usize) -> ui::UiNode {
     let mut children = vec![ui::row(
         Props::new().int("gap", 8).text("align", "center"),
@@ -272,8 +241,6 @@ pub(super) fn body(
         );
     }
 
-    // Every row's buttons carry the same three tips, so translate them once
-    // per render instead of once per row.
     let tips = Tips {
         pause: tr(ctx, "panel.pause", &[]),
         resume: tr(ctx, "panel.resume", &[]),
@@ -286,7 +253,6 @@ pub(super) fn body(
     ui::scroll(Props::new().int("flexGrow", 1).int("gap", 8), children)
 }
 
-/// The three button tips every timer row shares.
 struct Tips {
     pause: String,
     resume: String,

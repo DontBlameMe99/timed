@@ -16,12 +16,6 @@
 )]
 #![expect(clippy::print_stdout, reason = "the benchmark emits one JSON report")]
 
-//! Stable-Rust performance harness for the real plugin handlers.
-//!
-//! Run one case per process so process-global caches start cold:
-//! `cargo bench --bench perf -- --case widget_tick`.
-//! `--timers N` sets the timer count. It defaults to 50, or 100 for service cases.
-
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -78,8 +72,6 @@ struct Report {
     trace: Value,
 }
 
-/// One benchmark case, resolved once so the measured loop never matches
-/// strings.
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
     WidgetTick,

@@ -1,7 +1,3 @@
-//! The two ways a request reaches the timer list: a host callback carrying a
-//! command snapshot, and an IPC event carrying a name and a payload. Both end
-//! in the same start/stop/pause/resume actions.
-
 use noctalia_rs::{Context, Op};
 use serde_json::{Value, json};
 
@@ -12,7 +8,6 @@ use crate::timer::{LAST_COMMAND_KEY, MAX_TIMERS, Timer};
 
 use super::Service;
 
-/// The timer with `id` in the given paused state, if it has one.
 fn find_timer<'a>(
     service: &'a mut Service,
     id: &str,
@@ -50,8 +45,6 @@ fn resume_by_id(ctx: &Context, service: &mut Service, id: &str) -> bool {
     true
 }
 
-/// Runs one verb against the timer list, logs it when it changed anything, and
-/// says whether it did.
 #[expect(
     clippy::too_many_arguments,
     reason = "the context, the owner, the op sink, the verb, and its target"
@@ -72,9 +65,6 @@ fn act(
             service.timers.retain(|timer| timer.id != one);
             let changed = service.timers.len() != before;
             if changed {
-                // A removal writes synchronously like a creation does: the
-                // exit flush may never run before the host ends the process,
-                // and a deferred removal would resurrect the timer.
                 service.sync_write = true;
             }
             changed
@@ -166,7 +156,6 @@ fn command_seconds(command: &Value) -> Option<i64> {
 }
 
 fn command_id(command: &Value) -> Option<String> {
-    // A present `id` never falls back, whatever its type.
     if let Some(value) = command.get("id") {
         return match value {
             Value::String(text) => Some(text.clone()),
@@ -184,8 +173,6 @@ fn command_id(command: &Value) -> Option<String> {
             return None;
         }
     };
-    // A start carries no id. Name it for its entry, so two entries starting
-    // in one millisecond do not collide on the sequence alone.
     match command.get("entry").and_then(Value::as_str) {
         Some(entry) if !entry.is_empty() => Some(format!("{entry}-{sequence}")),
         _ => Some(sequence),
@@ -205,11 +192,9 @@ pub(super) fn handle_command(
     let Some(sequence) = command.get("n").and_then(Value::as_i64) else {
         return false;
     };
-    // Sequences are only monotonic within one entry. Two entries can issue
-    // the same sequence in one millisecond, so dedupe on the pair and keep
-    // the last sequence per entry. A command without an entry is an old
-    // command and dedupes under the empty key.
     let entry = command.get("entry").and_then(Value::as_str).unwrap_or("");
+    // Sequences are only monotonic within one entry. Two entries can issue the same
+    // sequence in one millisecond, so dedupe on the (entry, sequence) pair.
     if sequence <= service.last_commands.get(entry).copied().unwrap_or(0) {
         return false;
     }
@@ -239,7 +224,6 @@ pub(super) fn handle_command(
     }
 }
 
-/// The state the `list` reply prints for one timer.
 const fn state_name(timer: &Timer) -> &'static str {
     if timer.paused { "paused" } else { "running" }
 }
@@ -357,14 +341,11 @@ mod tests {
         assert_eq!(service.timers.len(), 1);
     }
 
-    /// A present but untyped `id` must not fall back to `n` (#39): the
-    /// command then names nobody, instead of toggling a stranger.
     #[test]
     fn command_id_follows_the_presence_rules() {
         assert_eq!(command_id(&json!({ "id": true, "n": "one" })), None);
         assert_eq!(command_id(&json!({ "id": 42 })), Some("42".to_owned()));
         assert_eq!(command_id(&json!({ "n": "one" })), Some("one".to_owned()));
-        // A start carries no id, so the fallback names the issuing entry.
         assert_eq!(
             command_id(&json!({ "n": 7, "entry": "panel" })),
             Some("panel-7".to_owned())
@@ -379,9 +360,6 @@ mod tests {
         );
     }
 
-    /// Two entry processes seeded from the same saved sequence and sending in
-    /// the same millisecond compute the same `n`. Both commands must apply,
-    /// under distinct timer ids, and replaying either must not apply again.
     #[test]
     fn two_entries_in_one_millisecond_both_apply() {
         const NOW: i64 = 1_800_000_000_000;
@@ -395,8 +373,6 @@ mod tests {
             );
             ctx.entry = entry.to_owned();
             ctx.now_ms = NOW;
-            // A fresh process has no in-memory sequence. It seeds from the
-            // same saved value every other entry process seeded from.
             seed_sequence(SAVED);
             let op = start_command(&ctx, seconds, None);
             serde_json::to_value(op).expect("op")["value"].clone()
@@ -421,12 +397,9 @@ mod tests {
             .collect();
         ids.sort_unstable();
         assert_eq!(ids, ["launcher-1800000000000", "panel-1800000000000"]);
-        // A replay of either command is stale for its own entry.
         assert!(!apply(&mut service, &panel, &mut ops));
         assert!(!apply(&mut service, &launcher, &mut ops));
         assert_eq!(service.timers.len(), 2);
-        // The persisted value is the per entry map, and a restarted service
-        // seeded from it drops both commands as replays.
         let saved = ops
             .iter()
             .rev()

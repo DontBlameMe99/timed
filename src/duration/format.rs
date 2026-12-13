@@ -1,11 +1,3 @@
-//! Turning a second count into the text the bar, the launcher, the panel and
-//! IPC show.
-//!
-//! `clock` is the compact `h:mm:ss` form the IPC list reply prints, `human`
-//! spells every unit out for a label, `approx` is the single unit the launcher
-//! rows show and `approx_detailed` adds the next smaller unit for the bar
-//! widget and the panel rows.
-
 use std::fmt::Write;
 
 use super::{
@@ -13,7 +5,6 @@ use super::{
 };
 use crate::math::{quotient, remainder};
 
-/// Clamped total and the remainders left after each larger unit is removed.
 struct Parts {
     total: i64,
     after_year: i64,
@@ -78,7 +69,6 @@ pub fn human(seconds: i64) -> String {
     if out.is_empty() { "0s".to_owned() } else { out }
 }
 
-/// The single unit the launcher rows show, rounded to that unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Coarse {
     Minutes(i64),
@@ -124,7 +114,6 @@ impl Coarse {
     }
 }
 
-/// Launcher form: the nearest whole unit, such as 4h, 30m, or 1m.
 #[must_use]
 pub fn approx(seconds: i64) -> String {
     match Coarse::of(seconds) {
@@ -135,7 +124,6 @@ pub fn approx(seconds: i64) -> String {
     }
 }
 
-/// Rounds a second value to the nearest whole `unit_seconds`.
 const fn round_seconds_to_units(value_seconds: i64, unit_seconds: i64) -> i64 {
     quotient(
         value_seconds.saturating_add(quotient(unit_seconds, 2)),
@@ -143,16 +131,13 @@ const fn round_seconds_to_units(value_seconds: i64, unit_seconds: i64) -> i64 {
     )
 }
 
-/// Rounds any subsecond remainder up to a whole second. Ceiling first and
-/// then rounding to the nearest unit matches rounding the milliseconds
-/// directly, because every unit here is an even number of seconds.
+/// Ceiling first, then rounding to the nearest unit, matches rounding the
+/// milliseconds directly, because every unit here is an even number of seconds.
 fn ceil_seconds(milliseconds: i64) -> i64 {
     let total = milliseconds.max(0);
     quotient(total.saturating_add(999), 1_000)
 }
 
-/// The time the bar widget and the panel rows show, rounded into the two
-/// largest units it needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Detailed {
     Minutes(i64),
@@ -166,10 +151,6 @@ pub(super) enum Detailed {
 impl Detailed {
     fn of(seconds: i64) -> Self {
         let total = seconds.max(0);
-        // The larger units only matter once the smaller rounded count reaches
-        // them, so each rounding runs only when the branch that reads it can
-        // be taken. A dummy zero below the branch it guards yields the same
-        // variant the full triple would.
         let minutes = round_seconds_to_units(total, MINUTE);
         if minutes < 60 {
             return Self::from_units(minutes, 0, 0);
@@ -217,7 +198,6 @@ impl Detailed {
     }
 }
 
-/// Bar and panel form with the next smaller unit, such as 1h 5m or 1d 3h.
 #[must_use]
 pub fn approx_detailed(seconds: i64) -> String {
     match Detailed::of(seconds) {

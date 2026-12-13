@@ -1,6 +1,3 @@
-//! Saving and reloading the timer list, so timers survive a shell restart and
-//! a reboot.
-
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
@@ -60,11 +57,6 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     service.saved = Some(contents);
 }
 
-/// Moves a file that failed to parse as a whole aside under a timestamped
-/// name, so the next publish writes a fresh file without destroying the
-/// saved timers it could not read. A file with a timers array never reaches
-/// here: its bad entries are dropped and the cleaned list is rewritten
-/// under the same name.
 fn backup_corrupt(ctx: &Context, ops: &mut Vec<Op>) -> bool {
     let mut backup =
         ctx.data_dir.join(format!("{FILE_NAME}.bak-{}", ctx.now_ms));
@@ -92,9 +84,6 @@ fn backup_corrupt(ctx: &Context, ops: &mut Vec<Op>) -> bool {
     }
 }
 
-/// Backs up the state file if it still holds a file that failed to parse as
-/// a whole, reporting whether a write may replace it. A missing file and a
-/// file with a timers array need no backup.
 fn backup_if_corrupt(ctx: &Context, ops: &mut Vec<Op>) -> bool {
     let corrupt = match fs::read_to_string(state_path(ctx)) {
         Ok(contents) => !has_timers_array(&contents),
@@ -112,8 +101,6 @@ fn has_timers_array(contents: &str) -> bool {
         .is_some()
 }
 
-/// Drops the timers past the cap, keeping the nearest ones because the list is
-/// sorted. Runs after expiry, so a finished timer cannot hold a slot.
 pub(super) fn trim(service: &mut Service, ops: &mut Vec<Op>) {
     if service.timers.len() <= MAX_TIMERS {
         return;
@@ -124,8 +111,6 @@ pub(super) fn trim(service: &mut Service, ops: &mut Vec<Op>) {
     )));
 }
 
-/// Accepts only complete entries, so a half-written file cannot resurrect a
-/// broken timer.
 fn normalize(saved: &Value) -> Option<Timer> {
     let id = saved.get("id")?.as_str()?.to_owned();
     if id.is_empty() {
@@ -157,22 +142,14 @@ fn normalize(saved: &Value) -> Option<Timer> {
     Some(timer)
 }
 
-/// How long writes wait for a burst to settle before they land. Human-rate
-/// changes are further apart than this and write at once; a burst of
-/// commits inside the window lands as one write, flushed on the next event
-/// after the window or on exit, whichever comes first.
 const WRITE_WINDOW: Duration = Duration::from_millis(100);
 
-/// Publishes the list and writes it to disk when it changed since the last
-/// write. The state op always carries the current list; only the file write
-/// waits out a burst.
 pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     let list = json!({ "timers": &service.timers });
     let encoded = list.to_string();
     ops.push(Op::state(STATE_KEY, list));
-    // A creation or a removal asks for a synchronous write: those are the
-    // changes a crash must not lose, and the ones a burst debounce would
-    // strand in memory.
+    // Creations and removals write synchronously. A deferred write can be lost when the
+    // host ends the process, which would resurrect a removed timer on restart.
     let sync = mem::take(&mut service.sync_write);
     if service.saved.as_deref() == Some(encoded.as_str()) {
         service.pending = None;
@@ -185,7 +162,6 @@ pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     }
 }
 
-/// Writes the pending list now, if the debounce window has passed.
 pub(super) fn flush_due(
     ctx: &Context,
     service: &mut Service,
@@ -196,8 +172,6 @@ pub(super) fn flush_due(
     }
 }
 
-/// Writes the pending list now, whatever the window. Used on exit so a
-/// graceful shutdown never loses the last burst.
 pub(super) fn flush(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     let Some(encoded) = service.pending.take() else {
         return;
@@ -222,10 +196,8 @@ fn write_now(
     encoded: String,
 ) {
     service.last_write = Some(Instant::now());
-    // Until the first successful write, the file on disk is one we never
-    // confirmed. If its backup rename failed at load, retry it here and
-    // hold this write while it keeps failing, so a later flush cannot
-    // replace the corrupt file without a backup.
+    // Until the first successful write the on-disk file is unconfirmed. Hold the write while
+    // its backup rename keeps failing, so the corrupt file is not replaced without a backup.
     if service.saved.is_none() && !backup_if_corrupt(ctx, ops) {
         service.pending = Some(encoded);
         return;

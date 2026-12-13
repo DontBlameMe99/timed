@@ -1,17 +1,3 @@
-//! Timed service: owns the timer list, wakes at the next expiry, and notifies
-//! when a timer finishes.
-//!
-//! Timers can be paused. A running timer stores its end time, a paused timer
-//! stores its remaining time, so a pause survives a shell restart.
-//!
-//! The update interval follows the soonest running timer instead of ticking
-//! every second, and state is published only when the list changes. A year-long
-//! timer re-checks once a day instead of every second.
-//!
-//! The list is also saved to the plugin data directory, so timers survive a
-//! shell restart and a reboot. A timer that expired while the shell was gone
-//! notifies on the next start.
-
 mod commands;
 mod notify;
 mod store;
@@ -68,10 +54,8 @@ impl Service {
 
 static SERVICE: Mutex<Service> = Mutex::new(Service::new());
 
-/// Handles one service event.
-///
 /// # Errors
-/// The signature matches the entry contract; this handler does not fail.
+/// The signature matches the entry contract. This handler does not fail.
 pub fn update(ctx: &Context) -> Result<Vec<Op>> {
     let mut service = lock(&SERVICE);
     let mut ops = Vec::new();
@@ -80,9 +64,9 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
         start(ctx, &mut service, &mut ops);
         return Ok(ops);
     }
-    // A command or IPC event can arrive after an end time but before the tick.
     flush_due(ctx, &mut service, &mut ops);
-    // Expire first so no branch sees a timer that is already finished.
+    // Expire first, before any branch handles the event: a command can arrive after
+    // an end time but before the tick, and must not see a finished timer.
     let expired = expire(ctx, &mut service, &mut ops);
     let mut changed = false;
 
@@ -106,8 +90,6 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
         commit(ctx, &mut service, &mut ops);
     }
     if ctx.event == "exit" {
-        // After the commit above, so an expiry handled in this same pass
-        // lands in the file before the process goes away.
         flush(ctx, &mut service, &mut ops);
     }
 
@@ -119,8 +101,6 @@ fn start(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     service.last_commands = saved_last_commands(ctx);
     load(ctx, service, ops);
     ops.push(Op::state_watch(COMMAND_KEY, "command"));
-    // Expire first so a finished timer cannot hold a slot against a command
-    // that the shell issued while the service was down.
     expire(ctx, service, ops);
 
     if let Some(command) = ctx.host.get("timed_command") {
@@ -132,9 +112,6 @@ fn start(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     commit(ctx, service, ops);
 }
 
-/// Notifies and drops every finished timer, reporting whether any were. The
-/// list is sorted, so the finished ones are the prefix before the first live
-/// timer.
 fn expire(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) -> bool {
     let now = ctx.now_ms;
     let live = service
@@ -149,7 +126,6 @@ fn expire(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) -> bool {
     }
 
     let finished: Vec<Timer> = service.timers.drain(..live).collect();
-    // A removal writes synchronously, like a stop does (see stop_by_id).
     service.sync_write = true;
     for timer in &finished {
         notify_finished(ctx, timer, ops);
@@ -189,7 +165,6 @@ fn schedule(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     ops.push(Op::set_interval(delay.unsigned_abs()));
 }
 
-/// Sorts, publishes, and schedules the next expiry after a change.
 fn commit(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     sort(&mut service.timers);
     publish(ctx, service, ops);

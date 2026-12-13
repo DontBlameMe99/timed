@@ -1,7 +1,3 @@
-//! Property tests over the public surface, one per bug class the plugin has
-//! shipped: duration text, countdown math, ordering, and urgency. The
-//! private helpers get their own properties next to the code that owns them.
-
 use std::process::Command;
 
 use proptest::prelude::*;
@@ -23,8 +19,6 @@ fn unit_seconds(unit: char) -> i64 {
     }
 }
 
-/// One explicit duration segment and its exact value in millionths of a
-/// second, so the oracle never rounds twice.
 type Segment = (i64, Option<Vec<u32>>, bool, char, bool, bool);
 
 fn segment() -> impl Strategy<Value = Segment> {
@@ -100,7 +94,6 @@ fn ceil_seconds(milliseconds: i64) -> i64 {
 }
 
 proptest! {
-    /// Decimal inputs such as `2.193h` were rejected everywhere (#37).
     #[test]
     fn parse_matches_the_exact_oracle(
         segments in collection::vec(segment(), 1..6),
@@ -113,8 +106,6 @@ proptest! {
         prop_assert_eq!(duration::parse(&format!("  {text}  ")), oracle(&segments));
     }
 
-
-    /// Arbitrary text parses or refuses, never panics or overflows.
     #[test]
     fn parse_never_panics_and_stays_in_range(
         chars in collection::vec(
@@ -126,8 +117,6 @@ proptest! {
             prop_assert!((1..=MAX_SECONDS).contains(&seconds));
         }
     }
-
-
 
     #[test]
     fn detailed_tokens_match_their_strings(
@@ -158,9 +147,6 @@ proptest! {
             prop_assert_eq!(left, remaining.unwrap_or(0).max(0));
         }
         let seconds_left = value.remaining_seconds(now);
-        // The ceiling saturates within 999ms of i64::MAX and loses a
-        // second there. Parsed timers stay under 100 years beside a
-        // wall clock, so the exact ceiling is only claimed below that.
         if left <= i64::MAX.saturating_sub(999) {
             let expected = i128::from(left)
                 .saturating_add(999)
@@ -169,8 +155,6 @@ proptest! {
             prop_assert_eq!(i128::from(seconds_left), expected);
         }
     }
-
-
 
     #[test]
     fn sort_orders_running_then_paused_by_what_is_left(
@@ -254,8 +238,6 @@ proptest! {
 
 }
 
-/// `emit` without both arguments refused to fail and fell through to normal
-/// plugin startup instead (#21).
 #[test]
 fn emit_without_its_arguments_fails_as_a_usage_error() {
     for args in [vec!["emit"], vec!["emit", "some-dir"]] {

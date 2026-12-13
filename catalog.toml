@@ -1,5 +1,4 @@
-# Noctalia plugin catalog for this source repository. The plugin manager reads
-# it from the source clone to discover plugins without a full checkout.
+# Read by the plugin manager from the source clone, to discover plugins without a full checkout.
 [[plugin]]
 id = "dontblameme/timed"
 name = "Timed"

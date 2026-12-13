@@ -1,5 +1,3 @@
-//! Progress-based timer colors shared by the bar widget and the panel.
-
 use noctalia_rs::{Context, Op};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -8,7 +6,6 @@ use crate::math::quotient;
 use crate::sync::lock;
 use crate::timer::{COLORS_KEY, Timer};
 
-/// How much of a timer is left, from safe to urgent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum State {
     Safe,
@@ -18,9 +15,7 @@ pub enum State {
 }
 
 impl State {
-    /// Remaining percentage at or below which the warning color starts.
     pub const WARNING_PERCENT: i64 = 50;
-    /// Remaining percentage at or below which the urgent color starts.
     pub const URGENT_PERCENT: i64 = 20;
     #[must_use]
     pub fn of(timer: &Timer, now: i64) -> Self {
@@ -41,7 +36,6 @@ impl State {
         Self::Safe
     }
 
-    /// Distinct number for the render caches that compare states by value.
     #[must_use]
     pub const fn token(self) -> u64 {
         match self {
@@ -52,7 +46,6 @@ impl State {
         }
     }
 
-    /// Color role for the ring, the progress bar, and the count badge.
     #[must_use]
     pub fn role_ref(self, colors: &Colors) -> &str {
         match self {
@@ -68,7 +61,6 @@ impl State {
         self.role_ref(colors).to_owned()
     }
 
-    /// Color role for the remaining time, or `None` for the default text color.
     #[must_use]
     pub fn text_role(self, colors: &Colors) -> Option<String> {
         match self {
@@ -81,13 +73,6 @@ impl State {
     }
 }
 
-/// Milliseconds until `remaining` reaches the warning or the urgent threshold,
-/// whichever the timer reaches first.
-///
-/// [`State::of_remaining`] reads the same two percentages to pick the color, so
-/// this says when that choice can change and the views can sleep until then
-/// instead of polling. `None` once the timer is at or below both thresholds,
-/// because the color cannot change again.
 #[must_use]
 pub(crate) fn next_threshold_change_ms(
     timer: &Timer,
@@ -102,8 +87,6 @@ pub(crate) fn next_threshold_change_ms(
         .min()
 }
 
-/// The remaining time at which `share` percent of the timer is left, rounded up
-/// so a threshold is only reached once that share has really dropped.
 const fn threshold_ms(total: i64, share: i64) -> i64 {
     quotient(total.saturating_mul(share).saturating_add(99), 100)
 }
@@ -117,11 +100,6 @@ pub struct Colors {
     pub use_urgency: bool,
 }
 
-/// The four configured color roles, before the fallbacks are applied.
-///
-/// Named fields rather than four `Option<&str>` arguments: the roles have the
-/// same type, so positionally a call could pass `warning` as `urgent` and paint
-/// the wrong color without the compiler noticing.
 #[derive(Clone, Copy, Debug, Default)]
 struct Roles<'a> {
     safe: Option<&'a str>,
@@ -194,14 +172,12 @@ fn pick_role(value: Option<&str>, fallback: &str) -> String {
     }
 }
 
-/// Widget-side cache of the colors last published for the panel.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Published {
     colors: Option<Colors>,
 }
 
 impl Published {
-    /// Publishes the widget colors for the panel, once per change.
     pub fn update(&mut self, colors: &Colors) -> Option<Op> {
         if self.colors.as_ref() == Some(colors) {
             return None;
@@ -211,11 +187,8 @@ impl Published {
     }
 }
 
-/// Panel-side copy of the colors published by the widget.
 static MIRROR: Mutex<Option<Arc<Colors>>> = Mutex::new(None);
 
-/// Panel-side cache: the widget publishes its colors, so read them once and
-/// follow changes instead of querying on every render.
 #[must_use]
 pub(crate) fn panel_colors(ctx: &Context) -> (Arc<Colors>, Vec<Op>) {
     let mut mirror = lock(&MIRROR);
@@ -300,9 +273,6 @@ mod tests {
         assert_eq!(Colors::from_value(Some(&distinct.value())), distinct);
     }
 
-    /// The widget sleeps until the next threshold crossing (#36), so the
-    /// delay must name the nearer of the warning and urgent boundaries
-    /// still ahead, and nothing once both are passed.
     #[test]
     #[expect(
         clippy::excessive_nesting,

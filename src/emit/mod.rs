@@ -1,13 +1,8 @@
-//! `emit`, with the generated bridge trimmed to what this plugin reads.
-//!
-//! noctalia-rs snapshots retired color roles and many shell settings in its
-//! bridge. The plugin validator scans every `.luau` file for the retired roles,
-//! and the host warns on every event for settings that do not exist in the
-//! active shell. Neither is needed here, so `emit` removes them. It also keeps
-//! only the host fields Timed reads and includes the font in the snapshot so
-//! the widget cache works without a synchronous query. Drop this module once
-//! noctalia-rs stops listing them.
-
+//! Removes retired color roles and nonexistent settings noctalia-rs still snapshots:
+//! the validator rejects the former and the host warns on the latter. It keeps only
+//! the fields Timed reads, plus the font, so the widget cache needs no synchronous query.
+//! Prune steps that only tidy text stay silent, so they keep working when upstream stops
+//! emitting that text. Steps replacing structure the plugin needs assert instead.
 use std::env;
 use std::fs;
 use std::io;
@@ -19,22 +14,14 @@ use crate::build_plugin;
 use crate::timer::{COLORS_KEY, COMMAND_KEY, LAST_COMMAND_KEY, STATE_KEY};
 use noctalia_rs::{EntryKind, Plugin};
 
-/// The settings the plugin reads, spelled as the snapshot spells them.
 const USED_SETTINGS: &str = include_str!("luau/used_settings.lua");
 
-/// The color roles the plugin draws with, spelled as the snapshot spells them.
 const USED_COLORS: &str = include_str!("luau/used_colors.lua");
 
-/// Snapshots only the settings and colors each entry reads, for the events
-/// that need them.
 const SNAPSHOT: &str = include_str!("luau/snapshot.lua");
 
-/// Encodes a request and spools it to the helper directory, so a key press
-/// does not re-encode the whole config and state.
 const SPOOL: &str = include_str!("luau/spool.lua");
 
-/// Picks the settings and color roles to snapshot from the entry name, so a
-/// launcher query does not ask the shell for bar settings it cannot use.
 const ENTRY_SNAPSHOT: &str = include_str!("luau/entry_snapshot.lua");
 
 pub fn run() -> Option<ExitCode> {
@@ -81,10 +68,8 @@ fn emit(dir: &Path, helper: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Both bridge partials branch on the widget's own entry id, and both are
-/// written by hand. A manifest rename that misses one silently drops the bar
-/// fields, or the widget's colors and font, so `emit` refuses to start on a
-/// disagreement.
+/// Both bridge partials branch on the widget entry id. A manifest rename missing one
+/// silently drops bar fields or widget colors and font, so refuse to start on disagreement.
 fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
     let Some(widget) = plugin
         .entries
@@ -152,9 +137,6 @@ fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
     Ok(())
 }
 
-/// The prefixed launcher draws action rows with the shell's time formats, so
-/// `entry_snapshot.lua` has to branch on its id. The global launcher only
-/// draws the start row and stays on the empty branch by design.
 fn check_the_launcher_entry(plugin: &Plugin) -> io::Result<()> {
     let prefixed = plugin.entries.iter().find(|entry| {
         matches!(entry.kind, EntryKind::LauncherProvider { .. })
@@ -179,25 +161,6 @@ fn check_the_launcher_entry(plugin: &Plugin) -> io::Result<()> {
     }
 }
 
-/// Trims the generated bridge down to the parts the plugin reads.
-///
-/// Every step gets its own function: they are independent text transforms.
-///
-/// Some steps assert. `drop_host_merge_helpers`, `install_snapshot` and
-/// `install_spool_writer` error when the function they replace is gone, each
-/// `replace_table` errors when its table is missing or has no end, and the
-/// steps that install the per-entry snapshot paths and the cached state texts
-/// error when their anchor is gone. Those anchors are structure the plugin
-/// needs, so an upstream rename names the step instead of shipping a bridge
-/// that fails at runtime.
-///
-/// The rest only tidy text and are silent by design:
-/// `encode_the_response_in_place`, `drop_fixed_snapshot_plumbing` and the
-/// three `replace` calls in `prune_panel` use a bare `String::replace`, so
-/// they no-op when the text is already absent. That is what lets them stay
-/// after the generator stops emitting the code they clean up: the output is
-/// the same either way. `prune_panel` keeps one closing check, which errors
-/// if the panel would still tick while closed.
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
     replace_table(&mut bridge, "local COLOR_ROLES = {", USED_COLORS)?;
@@ -223,8 +186,6 @@ fn prune_bridge(source: &str) -> io::Result<String> {
     Ok(bridge)
 }
 
-/// The byte range from `start_marker` through `end_marker`, keeping the
-/// marker's trailing character with the text after it.
 fn span(
     source: &str,
     start_marker: &str,
@@ -238,8 +199,6 @@ fn span(
     Some(start..end)
 }
 
-/// Swaps one whole table for `replacement`. An error when the table is
-/// missing or has no end, so an upstream rename names the step.
 fn replace_table(
     bridge: &mut String,
     marker: &str,
@@ -252,8 +211,6 @@ fn replace_table(
     Ok(())
 }
 
-/// Encodes the response directly: the bridge no longer has a byte copy step,
-/// and the value is already a JSON string.
 fn encode_the_response_in_place(bridge: &mut String) {
     *bridge = bridge.replace(
         "noctalia.json.encode(encodeBytes(response))",
@@ -261,7 +218,6 @@ fn encode_the_response_in_place(bridge: &mut String) {
     );
 }
 
-/// Drops the bookkeeping for a fixed host snapshot the helper no longer sends.
 fn drop_fixed_snapshot_plumbing(bridge: &mut String) {
     *bridge = bridge
         .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
@@ -273,26 +229,19 @@ fn drop_fixed_snapshot_plumbing(bridge: &mut String) {
         .replace("    fixed_sent = false\n", "");
 }
 
-/// Removes the helpers that merged a fixed snapshot with a live one, because
-/// the bridge now snapshots per request instead.
 fn drop_host_merge_helpers(bridge: &mut String) -> io::Result<()> {
     replace_function(bridge, "local function sameValue", "")?;
     replace_function(bridge, "local function mergeHost", "")
 }
 
-/// Replaces the snapshot with one that asks only for what the entry reads.
 fn install_snapshot(bridge: &mut String) -> io::Result<()> {
     replace_function(bridge, "local function snapshot()", SNAPSHOT)
 }
 
-/// Replaces the spool writer with one that reuses the encoded config and
-/// state, and adds the encoder it needs.
 fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
     replace_function(bridge, "local function writeRequest(request)", SPOOL)
 }
 
-/// Teaches `M.setup` to pick the snapshot paths per entry, and drops the
-/// fixed snapshot it used to merge into `M.host`.
 fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
     *bridge = bridge.replace(
         "  M.entry = entry\n",
@@ -313,7 +262,6 @@ fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
     }
 }
 
-/// Declares the cached config, state, and version texts next to `M.state`.
 fn declare_state_texts(bridge: &mut String) -> io::Result<()> {
     *bridge = bridge.replacen(
         "M.state = {}\n",
@@ -327,8 +275,6 @@ fn declare_state_texts(bridge: &mut String) -> io::Result<()> {
     }
 }
 
-/// Re-encodes the cached texts whenever the state changes, and bumps the
-/// version so the plugin can tell a fresh snapshot from a stale one.
 fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
     *bridge = bridge.replace(
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n",
@@ -345,8 +291,6 @@ fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
     }
 }
 
-/// Replaces one whole function, from `start_marker` to the `end` that closes
-/// it.
 fn replace_function(
     source: &mut String,
     start_marker: &str,
@@ -364,8 +308,6 @@ fn replace_function(
     Ok(())
 }
 
-/// Ticks the panel only while it is open: the ring and the rows are the only
-/// things that need a per-second repaint, and the bar draws its own.
 fn prune_panel(source: &str) -> io::Result<String> {
     let fixed = source
         .replace(

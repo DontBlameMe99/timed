@@ -1,9 +1,3 @@
-//! Real-host parity for the emitted plugin.
-//!
-//! These start a private headless Umbriel compositor and the real Noctalia
-//! shell, install `timed/`, drive the service and panels, and capture real
-//! screenshots. Run them by hand with `cargo test --test parity -- --ignored`.
-
 use std::process::Command;
 
 const SCENARIO_TIMEOUT_SECS: &str = "60";

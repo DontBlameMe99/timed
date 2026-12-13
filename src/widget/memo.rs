@@ -1,16 +1,3 @@
-//! The widget's render cache.
-//!
-//! Every event rebuilds the bar tree, but events arrive far more often than the
-//! picture changes: one per tick, one per click. The cache follows the inputs
-//! the widget draws, then records the few numbers that decided the picture, so
-//! a pass whose numbers match the ones behind the picture on screen can return
-//! without building a tree.
-//!
-//! A change of the published timers, the theme, or the settings always forces a
-//! pass. Otherwise only the recorded tokens decide, and they only cover what
-//! the widget shows: the remaining time text, the ring step, the urgency color,
-//! and whether a timer runs at all.
-
 use noctalia_rs::Context;
 use serde_json::Value;
 
@@ -21,7 +8,6 @@ use crate::duration;
 use crate::redraw::{PublishedCache, Redraw};
 use crate::timer::Timer;
 use crate::urgency::{self, State};
-/// What the last picture was built from, and the tokens that describe it.
 #[derive(Default)]
 pub(super) struct Memo {
     valid: bool,
@@ -33,22 +19,11 @@ pub(super) struct Memo {
     setting: Option<Value>,
     pub(super) timers: Vec<Timer>,
     redraw: Redraw<u64>,
-    /// Per-timer detailed tokens with the absolute time each one flips,
-    /// aligned with `timers`. A token inside its window is reused instead
-    /// of recomputed, which is most timers on most ticks.
     pub(super) flips: Vec<Flip>,
-    /// Absolute time until which every drawn token is unchanged, when the
-    /// last render set one. `None` means no deadline: time alone cannot
-    /// move any token, so only a state or display change can.
     pub(super) valid_until: Option<i64>,
-    /// The clock of the last pass, so a backward jump never takes the
-    /// deadline path.
     last_now: Option<i64>,
 }
 
-/// One timer's detailed token and when it stops being the token this timer
-/// draws. `at` is also no later than the timer's expiry, and `i64::MAX` for
-/// a paused or already-ended timer, whose remaining time never moves.
 #[derive(Clone, Copy)]
 pub(super) struct Flip {
     pub(super) token: u64,
@@ -57,15 +32,11 @@ pub(super) struct Flip {
 }
 
 impl Memo {
-    /// Forgets the picture on screen, so the next pass builds a tree instead of
-    /// trusting its tokens. Used when the ring file could not be written and
-    /// the bar has to show the text tree.
     pub(super) const fn invalidate(&mut self) {
         self.valid = false;
     }
 }
 
-/// The clock and the two settings that decide a pass's tokens.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "two independent widget settings"
@@ -75,9 +46,6 @@ struct TokenPass {
     show_ring: bool,
     use_urgency: bool,
 }
-/// Returns true when the next render would emit the same picture. The cache
-/// keys on the inputs the widget draws, so a state or theme change, or a move
-/// of the drawn clock or ring, forces a fresh tree.
 pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     let state_changed = {
         let memo = &mut widget.memo;
@@ -100,9 +68,6 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
         widget.memo.valid = false;
     }
     let now = ctx.now_ms;
-    // Before the deadline the last render recorded, no drawn token can have
-    // moved, so the pass can skip recording and comparing tokens entirely.
-    // A backward clock jump never takes this path.
     if widget.memo.valid
         && widget.memo.last_now.is_some_and(|last| now >= last)
         && widget.memo.valid_until.is_none_or(|until| now < until)
@@ -119,8 +84,7 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     record_tokens(&mut widget.memo, &pass);
     widget.memo.last_now = Some(now);
 
-    // Asked before the validity check, so a miss still records the tokens that
-    // decide this pass's picture.
+    // Keep unconditional: a miss swaps this pass's tokens in as the shown ones.
     let unchanged = widget.memo.redraw.unchanged();
     if widget.memo.valid && unchanged {
         widget.memo.valid_until = deadline_from(&widget.memo, &pass);
@@ -130,17 +94,12 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     false
 }
 
-/// A host that has not loaded its settings yet answers every setting with
-/// nothing, and the widget would take the default colors and font from that
-/// half-built shell. A missing shell font family is the cheapest sign of it, so
-/// a pass that sees one is a forced redraw, and the first pass with real
-/// settings still lands.
+/// A host that has not loaded its settings yet answers every setting with nothing.
+/// A missing shell font family marks that half-built shell, so force a redraw.
 fn host_not_ready(ctx: &Context) -> bool {
     ctx.setting("shell.font_family").is_none()
 }
 
-/// Follows the widget's own settings and the host data its picture depends on,
-/// and says whether any of them changed since the last render.
 fn sync_display_inputs(widget: &mut Widget, ctx: &Context) -> bool {
     let memo = &mut widget.memo;
 
@@ -163,9 +122,6 @@ fn sync_display_inputs(widget: &mut Widget, ctx: &Context) -> bool {
     config_changed || host_changed
 }
 
-/// Records what this pass would draw: the remaining time and the paused flag of
-/// every timer, then the ring step and the urgency color of the nearest one,
-/// and whether any timer runs at all.
 fn record_tokens(memo: &mut Memo, pass: &TokenPass) {
     let now = pass.now;
     refresh_flips(memo, now);
@@ -188,9 +144,6 @@ fn record_tokens(memo: &mut Memo, pass: &TokenPass) {
     tokens.push(u64::from(memo.timers.iter().any(|timer| !timer.paused)));
 }
 
-/// Brings every flip inside its window: a flip computed for an earlier clock
-/// is reused while the clock stays inside it, and recomputed once the clock
-/// reaches its flip time or jumps back before it was computed.
 fn refresh_flips(memo: &mut Memo, now: i64) {
     if memo.flips.len() != memo.timers.len() {
         memo.flips = memo
@@ -207,14 +160,10 @@ fn refresh_flips(memo: &mut Memo, now: i64) {
     }
 }
 
-/// The token one timer draws at `now`, and the absolute time it stops
-/// drawing it: the next text change, and no later than the expiry itself.
 fn compute_flip(timer: &Timer, now: i64) -> Flip {
     let remaining = timer.remaining_ms(now);
     let token = duration::approx_detailed_token_ms(remaining);
     let at = if timer.paused || remaining == 0 {
-        // A paused or already-ended timer draws the same token until the
-        // published list itself changes, so its flip never comes due.
         i64::MAX
     } else {
         let mut delay = remaining;
@@ -230,9 +179,6 @@ fn compute_flip(timer: &Timer, now: i64) -> Flip {
     }
 }
 
-/// The earliest absolute time any drawn token can move after `pass`, from
-/// the flips the record pass just refreshed plus the nearest timer's ring
-/// step and urgency threshold. `None` when time alone moves nothing.
 fn deadline_from(memo: &Memo, pass: &TokenPass) -> Option<i64> {
     let mut deadline = memo
         .flips

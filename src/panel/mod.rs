@@ -1,6 +1,3 @@
-//! Timed panel: list timers, pause or resume them, stop them, and start new
-//! ones.
-
 mod controls;
 mod rows;
 
@@ -19,8 +16,6 @@ use crate::sync::lock;
 use crate::timer::{Clock, Timer};
 use crate::urgency::{self, Colors, State};
 
-/// The progress bar is drawn in `1 / PANEL_STEPS` of the timer. At the panel
-/// width that is under a pixel per step, so most ticks draw the same picture.
 const PANEL_STEPS: u16 = 400;
 
 struct Panel {
@@ -41,9 +36,6 @@ struct PanelMemo {
     input_key: i64,
     error: Option<String>,
     timers: Vec<Timer>,
-    /// The two tokens per row behind the tree on screen, aligned with
-    /// `timers`, and the absolute time each row next changes. A tick only
-    /// recomputes rows whose deadline has arrived.
     row_tokens: Vec<(u64, u64)>,
     deadlines: Vec<i64>,
     scratch_tokens: Vec<(u64, u64)>,
@@ -84,9 +76,6 @@ impl Panel {
 
 static PANEL: Mutex<Panel> = Mutex::new(Panel::new());
 
-/// Skips a render whose rows would draw exactly the same tree. The state,
-/// theme, input box, and the time each row displays are the only inputs the
-/// panel uses, so a cheap token list can decide before the tree is built.
 fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     let state_changed = {
         let memo = &mut panel.memo;
@@ -121,17 +110,11 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     let now = view.clock.now;
     let monotonic = panel.memo.last_now.is_none_or(|last| now >= last);
     if panel.memo.valid && monotonic && rows_aligned(panel) {
-        // The nearest recorded change has arrived. Only the rows that were
-        // due can draw differently, so only they are recomputed; the rest
-        // still draw what the tokens on record say.
         let unchanged = due_rows_unchanged(panel, view);
         panel.memo.valid = true;
         return unchanged;
     }
 
-    // A forced pass, a backward clock, or unaligned caches record every row
-    // and compare against the tokens on record, then keep the new ones so
-    // the next pass compares against what this one drew.
     let was_valid = panel.memo.valid;
     let changed = record_all(panel, view);
     if was_valid && !changed {
@@ -141,13 +124,10 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     false
 }
 
-/// Whether the token and deadline caches line up with the timer list.
 const fn rows_aligned(panel: &Panel) -> bool {
     panel.memo.deadlines.len() == panel.memo.timers.len()
         && panel.memo.row_tokens.len() == panel.memo.timers.len()
 }
-/// Follows the theme, the shell's formats, and the input box, and says whether
-/// any of them changed since the last render.
 fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     let clock = view.clock;
     let memo = &mut panel.memo;
@@ -173,9 +153,6 @@ fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     colors_changed || formats_changed || controls_changed
 }
 
-/// Records what every row would draw now against the tokens on record,
-/// keeps the new tokens and deadlines either way, and says whether any row
-/// draws differently.
 fn record_all(panel: &mut Panel, view: &View<'_>) -> bool {
     let now = view.clock.now;
     let use_urgency = view.colors.use_urgency;
@@ -202,9 +179,6 @@ impl PanelMemo {
     }
 }
 
-/// Recomputes only the rows whose deadline has arrived, refreshing their
-/// tokens and deadlines either way, and says whether every row still draws
-/// what the tokens on record say.
 fn due_rows_unchanged(panel: &mut Panel, view: &View<'_>) -> bool {
     let now = view.clock.now;
     let use_urgency = view.colors.use_urgency;
@@ -231,9 +205,6 @@ fn due_rows_unchanged(panel: &mut Panel, view: &View<'_>) -> bool {
     unchanged
 }
 
-/// The two numbers that decide whether this row draws differently, and the
-/// milliseconds until it next does: the progress step with the urgency
-/// state above it, and the remaining time text.
 fn row_values(
     timer: &Timer,
     now: i64,
@@ -247,27 +218,16 @@ fn row_values(
     let delay = next_row_change_ms(timer, remaining, use_urgency);
     (row_token(step, state, long), detailed, delay)
 }
-/// The bits a row token keeps for the progress step.
 const STEP_BITS: u32 = 16;
 
-/// The bits a row token keeps for the urgency state, right above the step.
 const STATE_BITS: u32 = 2;
 
-/// One row's progress bar as a single number: the step, the urgency state above
-/// it, and the "longer than a day" flag above that.
-///
-/// Nothing decodes a token, they are only compared, so the fields only have to
-/// stay apart: [`PANEL_STEPS`] must stay below `1 << STEP_BITS`, and a new
-/// [`State`] must keep [`State::token`] within `1 << STATE_BITS`. Widen either
-/// one past its bits and a number from one field lands in another's, which the
-/// comparison then reads as that other field moving.
+/// Nothing decodes a token, the fields are only compared, so they only have to stay apart.
+/// `PANEL_STEPS` stays below `1 << STEP_BITS`, and every `State::token` within `1 << STATE_BITS`.
 fn row_token(step: u16, state: u64, long: bool) -> u64 {
     u64::from(step) | ((state | (u64::from(long) << STATE_BITS)) << STEP_BITS)
 }
 
-/// Milliseconds until this row would draw differently: the remaining time
-/// text, the progress step, the switch from a clock to a date, and, when
-/// urgency colors are on, the warning and urgent thresholds.
 fn next_row_change_ms(
     timer: &Timer,
     remaining: i64,
@@ -287,10 +247,8 @@ fn next_row_change_ms(
     }
     next
 }
-/// Handles one panel event.
-///
 /// # Errors
-/// The signature matches the entry contract; this handler does not fail.
+/// The signature matches the entry contract. This handler does not fail.
 pub fn update(ctx: &Context) -> Result<Vec<Op>> {
     let mut panel = lock(&PANEL);
 

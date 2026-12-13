@@ -1,22 +1,12 @@
-//! When the drawn countdown text changes next.
-//!
-//! The bar and the panel only re-render when the seconds they show move, so
-//! they ask for the delay until the next visible change instead of polling.
-//! The tokens are allocation-free identities of the drawn text: they answer
-//! "does this still read the same?" without building three strings.
-
 use super::format::{Coarse, Detailed};
 use super::{DAY, HOUR, MINUTE};
 use crate::math::quotient;
 
-/// Milliseconds until the detailed countdown text changes, if it changes before
-/// the timer expires.
 #[must_use]
 pub fn next_detailed_change_ms(remaining_ms: i64) -> Option<i64> {
     let clamped_remaining_ms = remaining_ms.max(0);
     let current = Detailed::of_ms(clamped_remaining_ms);
     let token = detailed_token(current);
-    // Zero milliseconds reads as one minute, the smallest text there is.
     if clamped_remaining_ms == 0
         || detailed_token(Detailed::Minutes(1)) == token
     {
@@ -34,9 +24,6 @@ pub fn next_detailed_change_ms(remaining_ms: i64) -> Option<i64> {
     Some(search_detailed_change_ms(clamped_remaining_ms, token))
 }
 
-/// Where the drawn text is expected to flip, worked out from the unit `time`
-/// shows instead of by search. The caller checks it, because the guess is only
-/// good while the text above and below it agree with `time`.
 fn detailed_change_boundary(time: Detailed) -> Option<i64> {
     let (units, unit_ms) = match time {
         Detailed::Minutes(value) if value > 1 => (value, MINUTE * 1_000),
@@ -66,9 +53,6 @@ fn detailed_change_boundary(time: Detailed) -> Option<i64> {
         .checked_sub(unit_ms.checked_div(2)?.checked_add(1_000)?)
 }
 
-/// How long `remaining` keeps its drawn text: gallop outwards, then bisect the
-/// step that straddles the change. The caller only asks when zero milliseconds
-/// reads differently, so the gallop always stops within `remaining`.
 fn search_detailed_change_ms(remaining: i64, token: u64) -> i64 {
     let mut step = 1;
     while step < remaining
@@ -92,9 +76,6 @@ fn search_detailed_change_ms(remaining: i64, token: u64) -> i64 {
     high
 }
 
-/// Allocation-free identity of `approx_detailed` for milliseconds. Injective
-/// only while the value stays within `MAX_SECONDS`, which every timer
-/// creation path enforces.
 #[must_use]
 pub fn approx_detailed_token_ms(milliseconds: i64) -> u64 {
     detailed_token(Detailed::of_ms(milliseconds))
@@ -121,7 +102,6 @@ fn detailed_token(time: Detailed) -> u64 {
     }
 }
 
-/// Allocation-free identity of `approx` for a remaining millisecond value.
 #[must_use]
 pub fn approx_token_ms(milliseconds: i64) -> u64 {
     coarse_token(Coarse::of_ms(milliseconds))
@@ -136,8 +116,6 @@ fn coarse_token(coarse: Coarse) -> u64 {
     }
 }
 
-/// Rounded unit counts are never negative, so a negative value can only mean
-/// zero and must not gain a token of its own.
 fn as_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }

@@ -1,6 +1,3 @@
-//! The timer command channel: entries publish a command and the service
-//! applies it.
-
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -11,17 +8,12 @@ use crate::sync::lock;
 
 use super::COMMAND_KEY;
 
-/// The service seeds this from its saved command. Entries only issue new
-/// commands through `send`.
 static SEQUENCE: Mutex<Option<i64>> = Mutex::new(None);
 
 pub fn seed_sequence(value: i64) {
     *lock(&SEQUENCE) = Some(value);
 }
 
-/// The last sequence this entry saved, or 0 when there is none. The saved
-/// value is a per entry map. A plain number is the old global sequence, and
-/// it seeds every entry.
 pub fn saved_last_command(ctx: &Context) -> i64 {
     match ctx.host.get("timed_last_command") {
         Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
@@ -32,8 +24,6 @@ pub fn saved_last_command(ctx: &Context) -> i64 {
     }
 }
 
-/// Every entry's last saved sequence. The old plain number form counts as
-/// the entry-less key, which is where commands without an entry dedupe.
 pub fn saved_last_commands(ctx: &Context) -> BTreeMap<String, i64> {
     match ctx.host.get("timed_last_command") {
         Some(Value::Number(number)) => {
@@ -59,9 +49,6 @@ fn next_sequence(ctx: &Context) -> i64 {
     next
 }
 
-/// Publishes a command for the service. Every command carries this entry's
-/// id and a sequence number, so two entries sending in the same millisecond
-/// stay distinct and a stale write is ignored.
 #[must_use]
 pub fn send(ctx: &Context, mut command: Value) -> Op {
     if let Some(object) = command.as_object_mut() {
@@ -71,7 +58,6 @@ pub fn send(ctx: &Context, mut command: Value) -> Op {
     Op::state(COMMAND_KEY, command)
 }
 
-/// Starts a timer, carrying the message into its notification.
 #[must_use]
 pub fn start_command(ctx: &Context, seconds: i64, message: Option<&str>) -> Op {
     let mut command = json!({ "action": "start", "seconds": seconds });
@@ -81,7 +67,6 @@ pub fn start_command(ctx: &Context, seconds: i64, message: Option<&str>) -> Op {
     send(ctx, command)
 }
 
-/// Stops every timer.
 #[must_use]
 pub fn stop_all_command(ctx: &Context) -> Op {
     send(ctx, json!({ "action": "stop-all" }))
@@ -139,8 +124,6 @@ mod tests {
         assert!(saved_last_commands(&ctx("panel", json!("soon"))).is_empty());
     }
 
-    /// Toggling a timer must not need a complete entry (#39): a missing or
-    /// untyped `paused` reads as running, and any id in the list toggles.
     #[test]
     #[expect(
         clippy::excessive_nesting,

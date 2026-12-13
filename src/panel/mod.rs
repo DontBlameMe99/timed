@@ -317,16 +317,33 @@ fn next_row_change_ms(
         return None;
     }
     let mut next = duration::next_detailed_change_ms(remaining);
-    next =
-        next.min(timer.next_fraction_step_from(step, remaining, PANEL_STEPS));
+    next = earlier(
+        next,
+        timer.next_fraction_step_from(step, remaining, PANEL_STEPS),
+    );
     if remaining > duration::WITHIN_A_DAY_MS {
-        next =
-            next.min(Some(remaining.saturating_sub(duration::WITHIN_A_DAY_MS)));
+        next = earlier(
+            next,
+            Some(remaining.saturating_sub(duration::WITHIN_A_DAY_MS)),
+        );
     }
     if use_urgency {
-        next = next.min(urgency::next_threshold_change_ms(timer, remaining));
+        next =
+            earlier(next, urgency::next_threshold_change_ms(timer, remaining));
     }
     next
+}
+
+/// The sooner of two change delays, where `None` means that change never
+/// comes. `Option::min` cannot say this, because it ranks `None` first and
+/// would drop a real deadline beside a change that never happens.
+fn earlier(left: Option<i64>, right: Option<i64>) -> Option<i64> {
+    match (left, right) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
 }
 /// # Errors
 /// The signature matches the entry contract. This handler does not fail.
@@ -529,6 +546,27 @@ mod tests {
         assert_ne!(row_token(7, 1, true), row_token(7, 2, true));
     }
 
+    #[test]
+    fn row_deadline_reaches_the_next_step_when_the_text_never_changes() {
+        let timer = Timer {
+            id: "one".to_owned(),
+            seconds: 60,
+            label: "1m".to_owned(),
+            message: None,
+            paused: false,
+            ends_at: Some(60_000),
+            paused_ms: None,
+        };
+        // Sixty seconds reads as the one-minute text at every smaller
+        // remaining, so the detailed change is None and the step deadline
+        // must survive beside it instead of dropping to no deadline.
+        let step = timer.fraction_step_ms(60_000, PANEL_STEPS);
+        let next = next_row_change_ms(&timer, 60_000, step, true);
+        assert!(
+            matches!(next, Some(delay) if (1..=150).contains(&delay)),
+            "next change {next:?}"
+        );
+    }
     #[test]
     fn memo_repaints_when_the_clock_moves_backward() {
         let now: i64 = 1_800_000_000_000;

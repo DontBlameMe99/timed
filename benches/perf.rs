@@ -20,6 +20,7 @@
 //!
 //! Run one case per process so process-global caches start cold:
 //! `cargo bench --bench perf -- --case widget_tick`.
+//! `--timers N` sets the timer count. It defaults to 50, or 100 for service cases.
 
 use std::env;
 use std::fs;
@@ -49,6 +50,7 @@ const CASES: &[&str] = &[
 #[derive(Debug)]
 struct Config {
     case: String,
+    timers: Option<usize>,
     samples: usize,
     warmup: usize,
     batch: usize,
@@ -67,8 +69,10 @@ struct Stats {
 #[derive(Debug, serde::Serialize)]
 struct Report {
     case: String,
+    timers: usize,
     samples: usize,
     batch: usize,
+    warmup: usize,
     stats: Stats,
     trace_hash: String,
     trace: Value,
@@ -95,6 +99,7 @@ struct Harness {
     step: i64,
     kind: Case,
     handler: Handler,
+    commit_id: &'static str,
 }
 
 impl Drop for Harness {
@@ -253,6 +258,7 @@ impl Harness {
             step: 0,
             kind,
             handler,
+            commit_id: if count == 1 { "t0" } else { "t1" },
         };
         if matches!(
             kind,
@@ -326,7 +332,7 @@ impl Harness {
                     "id": "command",
                     "args": [{
                         "action": action,
-                        "id": "t1",
+                        "id": self.commit_id,
                         "n": self.step,
                     }],
                 });
@@ -426,11 +432,13 @@ fn stats(mut samples: Vec<f64>) -> Stats {
 }
 
 fn run(config: &Config) -> Report {
-    let count = if config.case.starts_with("service") {
-        100
-    } else {
-        50
-    };
+    let count = config.timers.unwrap_or_else(|| {
+        if config.case.starts_with("service") {
+            100
+        } else {
+            50
+        }
+    });
     let mut harness = Harness::new(&config.case, count);
     let initial_state = harness.ctx.state.clone();
     if config.case == "service_commit" {
@@ -475,8 +483,10 @@ fn run(config: &Config) -> Report {
     }
     Report {
         case: config.case.clone(),
+        timers: count,
         samples: config.samples,
         batch: config.batch,
+        warmup: config.warmup,
         stats: stats(samples),
         trace_hash,
         trace: trace_value,
@@ -492,6 +502,7 @@ fn number(args: &mut impl Iterator<Item = String>) -> usize {
 fn parse() -> Config {
     let mut config = Config {
         case: "widget_tick".to_owned(),
+        timers: None,
         samples: 200,
         warmup: 50,
         batch: 100,
@@ -505,6 +516,7 @@ fn parse() -> Config {
             "--case" => {
                 config.case = args.next().unwrap_or_else(|| process::exit(2));
             }
+            "--timers" => config.timers = Some(number(&mut args)),
             "--samples" => config.samples = number(&mut args),
             "--warmup" => config.warmup = number(&mut args),
             "--batch" => config.batch = number(&mut args),

@@ -1,0 +1,183 @@
+name: Performance
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Measurements run on the measured commit with a read-only token. Planning
+# uses the gate script from the default branch, and the trusted audit workflow
+# loads the trusted script again to aggregate, compare, and publish the result.
+jobs:
+  plan:
+    name: Plan variants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      head: ${{ steps.plan.outputs.head }}
+      variants: ${{ steps.plan.outputs.variants }}
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      RUN_KIND: ${{ github.event_name == 'pull_request' && 'pull_request' || 'push' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check gate
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+          path: gate
+
+      - name: Plan variants
+        id: plan
+        run: |
+          set -euo pipefail
+          mkdir -p performance
+          script=".github/scripts/performance.py"
+          if [ -f "gate/.github/scripts/performance.py" ]; then
+            script="gate/.github/scripts/performance.py"
+          fi
+          floor="$RUNNER_TEMP/floor.json"
+          set +e
+          git ls-remote --exit-code --heads origin floors >/dev/null 2>&1
+          floors_status=$?
+          set -e
+          if [ "$floors_status" -eq 0 ]; then
+            git fetch --depth=1 origin floors
+            git show FETCH_HEAD:.github/performance-floor.json > "$floor"
+          elif [ "$floors_status" -eq 2 ]; then
+            python3 "$script" bootstrap --out "$floor"
+          else
+            echo 'Cannot check the floors branch.' >&2
+            exit 1
+          fi
+          head="$(git rev-parse HEAD)"
+          python3 "$script" plan \
+            --head "$head" \
+            --base "$BASE_SHA" \
+            --floor "$floor" \
+            --kind "$RUN_KIND" \
+            --out performance/meta.json > "$RUNNER_TEMP/refs.txt"
+          cp "$floor" performance/floor.json
+          refs="$(jq -cn --rawfile lines "$RUNNER_TEMP/refs.txt" \
+            '$lines | split("\n") | map(select(length > 0)) | unique')"
+          variants="$(jq -cn --arg head "$head" --argjson refs "$refs" \
+            '[$head] + $refs | unique')"
+          {
+            echo "head=$head"
+            echo "variants=$variants"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: performance-plan
+          path: |
+            performance/meta.json
+            performance/floor.json
+          retention-days: 1
+
+  measure:
+    name: Measure variants
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Plain checkout on purpose. Check head below pins the measurement to the planned sha.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check head
+        env:
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo 'Checkout does not match the planned head' >&2
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: performance-plan
+          path: performance
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Every variant builds with the head bench harness, so a variant that
+      # predates the current harness flags still measures the same way.
+      - name: Prepare variants
+        env:
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+          VARIANTS: ${{ needs.plan.outputs.variants }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/binaries"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target"
+          : > "$RUNNER_TEMP/binaries.tsv"
+          for sha in $(jq -r '.[]' <<< "$VARIANTS"); do
+            if [ "$sha" = "$HEAD_SHA" ]; then
+              dir="$GITHUB_WORKSPACE"
+            else
+              git fetch --depth=1 origin "$sha"
+              dir="$RUNNER_TEMP/variants/$sha"
+              git worktree add --detach "$dir" FETCH_HEAD
+              mkdir -p "$dir/benches"
+              cp "$GITHUB_WORKSPACE/benches/perf.rs" "$dir/benches/perf.rs"
+            fi
+            (cd "$dir" && cargo bench --bench perf --no-run --message-format=json \
+              > "$RUNNER_TEMP/build-$sha.json")
+            bin="$(jq -r 'select(.executable and .target.name == "perf") | .executable' \
+              "$RUNNER_TEMP/build-$sha.json" | head -n 1)"
+            if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+              echo "No bench binary built for $sha" >&2
+              exit 1
+            fi
+            cp "$bin" "$RUNNER_TEMP/binaries/$sha"
+            printf '%s %s\n' "$sha" "$RUNNER_TEMP/binaries/$sha" >> "$RUNNER_TEMP/binaries.tsv"
+          done
+
+      # Every commit is measured in the same session, so runner speed cancels
+      # out between a head result and its ceiling. The workload list mirrors
+      # the declared workloads in .github/scripts/performance.py.
+      - name: Measure
+        run: |
+          set -euo pipefail
+          mkdir -p performance/raw
+          for round in 1 2 3; do
+            while read -r sha bin || [ -n "$sha" ]; do
+              for timers in 0 1 50; do
+                for case in widget_tick widget_redraw panel_tick panel_redraw launcher_list launcher_start service_tick service_commit; do
+                  if [ "$timers" = 0 ] && [ "$case" = service_commit ]; then
+                    continue
+                  fi
+                  "$bin" --case "$case" --timers "$timers" \
+                    > "performance/raw/$sha-$round-$case-$timers.json"
+                done
+              done
+            done < "$RUNNER_TEMP/binaries.tsv"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: performance
+          path: |
+            performance/meta.json
+            performance/floor.json
+            performance/raw/*.json
+          retention-days: 30

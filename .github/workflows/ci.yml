@@ -56,6 +56,9 @@ jobs:
       - name: Check the catalog matches the manifest
         run: python3 .github/scripts/check-catalog.py
 
+      - name: Test the performance gate script
+        run: python3 -m unittest discover -s .github/scripts -p 'performance_test.py'
+
       - name: Check licenses and advisories
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -73,4 +76,5 @@ jobs:
 
       - name: Check the committed helper
         run: .github/scripts/check-static.sh timed/timed-helper
+
 

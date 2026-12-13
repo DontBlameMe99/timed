@@ -10,7 +10,7 @@ use crate::urgency::{Colors, State};
 
 pub(super) struct View<'a> {
     pub(super) colors: &'a Arc<Colors>,
-    pub(super) clock: &'a Clock,
+    pub(super) clock: &'a Clock<'a>,
 }
 
 pub(super) struct Row<'a> {
@@ -149,11 +149,8 @@ impl RowText {
         let text = if timer.paused {
             tr(ctx, "panel.paused_left", &[])
         } else {
-            tr(
-                ctx,
-                "panel.ends_at",
-                &[("time", timer.ends_at_text(ctx, clock))],
-            )
+            let time = timer.ends_at_text(ctx, clock);
+            tr(ctx, "panel.ends_at", &[("time", &time)])
         };
         self.subtitle_key = Some(key);
         self.subtitle.clone_from(&text);
@@ -185,11 +182,13 @@ fn subtitle_key(timer: &Timer, clock: &Clock) -> SubtitleKey {
         }
     }
 }
-fn end_format<'a>(timer: &Timer, clock: &'a Clock) -> &'a str {
+/// The shell format an end time reads in: a date once the timer runs past
+/// a day, a clock time before that.
+fn end_format<'c>(timer: &Timer, clock: &'c Clock<'_>) -> &'c str {
     if timer.remaining_seconds(clock.now) >= duration::DAY {
-        clock.date.as_str()
+        &clock.date
     } else {
-        clock.time.as_str()
+        &clock.time
     }
 }
 
@@ -380,8 +379,8 @@ mod tests {
         };
         let clock = Clock {
             now: 1_699_910_000_000,
-            time: "%H:%M".to_owned(),
-            date: "%Y-%m-%d".to_owned(),
+            time: "%H:%M".into(),
+            date: "%Y-%m-%d".into(),
         };
         let colors = Arc::new(Colors::defaults());
         let view = View {
@@ -392,7 +391,7 @@ mod tests {
         let rows =
             collect_rows(&ctx, slice::from_ref(&timer), &view, &mut texts);
         let subtitle = &rows[0].subtitle;
-        assert!(subtitle.contains("Ends at"));
+        assert!(subtitle.contains("Ends at"), "{subtitle}");
         assert!(subtitle.contains("2023"), "{subtitle}");
     }
 }

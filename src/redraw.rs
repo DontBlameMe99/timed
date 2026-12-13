@@ -12,14 +12,7 @@ pub struct Redraw<T> {
 }
 
 impl<T> Redraw<T> {
-    #[must_use]
-    pub const fn showing(shown: Vec<T>) -> Self {
-        Self {
-            shown,
-            filling: Vec::new(),
-        }
-    }
-
+    /// The buffer this pass fills, cleared and ready for its tokens.
     pub fn begin(&mut self) -> &mut Vec<T> {
         self.filling.clear();
         &mut self.filling
@@ -44,18 +37,20 @@ pub struct PublishedCache<'a> {
 
 impl PublishedCache<'_> {
     pub fn follow(self, ctx: &Context) -> bool {
-        let state = ctx.state.get("timers");
         let revision = timer::state_revision(ctx);
         let changed = match (*self.revision, revision) {
             (Some(previous), Some(current)) => previous != current,
             _ => {
-                self.state.as_ref() != state
+                self.state.as_ref() != ctx.state.get("timers")
                     || (self.revision.is_some() && revision.is_none())
             }
         };
         if changed {
             *self.revision = revision;
-            *self.state = revision.is_none().then(|| state.cloned()).flatten();
+            *self.state = revision
+                .is_none()
+                .then(|| ctx.state.get("timers").cloned())
+                .flatten();
             timer::list_into(ctx, self.timers);
         }
         changed

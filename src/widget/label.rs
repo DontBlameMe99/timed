@@ -1,5 +1,6 @@
 use noctalia_rs::{Context, Op, Props, ui};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use super::Widget;
 use crate::duration;
@@ -42,32 +43,35 @@ pub(super) fn badge_role<'a>(
     )
 }
 
-pub(super) struct BarLabel {
+/// The bar text and the color role it takes.
+/// The bar text and the color role it takes.
+pub(super) struct BarLabel<'a> {
     text: Option<String>,
-    color: String,
+    color: Cow<'a, str>,
 }
 
-impl BarLabel {
-    pub(super) fn plain() -> Self {
+impl BarLabel<'_> {
+    /// No text, in the default text color.
+    pub(super) const fn plain() -> Self {
         Self {
             text: None,
-            color: "on_surface".to_owned(),
+            color: Cow::Borrowed("on_surface"),
         }
     }
 }
 
-pub(super) fn label(
-    config: &Config,
+pub(super) fn label<'a>(
+    config: &'a Config,
     nearest: Option<&Timer>,
     now: i64,
-) -> BarLabel {
+) -> BarLabel<'a> {
     let Some(timer) = nearest.filter(|_| config.show_text) else {
         return BarLabel::plain();
     };
     let text = duration::approx_detailed(timer.remaining_seconds(now));
     let color = State::of(timer, now)
-        .text_role(&config.colors)
-        .unwrap_or_else(|| "on_surface".to_owned());
+        .text_role_ref(&config.colors)
+        .map_or(Cow::Borrowed("on_surface"), Cow::Borrowed);
     BarLabel {
         text: Some(text),
         color,
@@ -76,7 +80,7 @@ pub(super) fn label(
 
 pub(super) fn set_label(
     widget: &mut Widget,
-    label: BarLabel,
+    label: BarLabel<'_>,
     ops: &mut Vec<Op>,
 ) {
     let BarLabel { text, color } = label;
@@ -87,9 +91,10 @@ pub(super) fn set_label(
         });
         widget.text = Some(label);
     }
-    if widget.color.as_deref() != Some(color.as_str()) {
-        widget.color = Some(color.clone());
-        ops.push(Op::BarColor { role: color });
+    if widget.color.as_deref() != Some(&*color) {
+        let role = color.into_owned();
+        widget.color = Some(role.clone());
+        ops.push(Op::BarColor { role });
     }
 }
 
@@ -167,40 +172,45 @@ pub(super) fn tooltip(
 ) -> Option<Value> {
     let Tooltip { timers, now } = *source;
     if timers.is_empty() {
-        let empty = tr(ctx, "bar.empty", &[]);
+        let shown = widget.empty_tooltip.as_deref();
+        if widget.tooltip.as_deref().is_some()
+            && widget.tooltip.as_deref() == shown
+        {
+            return None;
+        }
+        let empty = widget
+            .empty_tooltip
+            .get_or_insert_with(|| tr(ctx, "bar.empty", &[]))
+            .clone();
         if widget.tooltip.as_deref() == Some(empty.as_str()) {
             return None;
         }
         widget.tooltip = Some(empty.clone());
-        widget.tooltip_tokens.clear();
-        widget.tooltip_ids.clear();
         widget.tooltip_cache.clear();
         return Some(Value::String(empty));
     }
 
-    let mut tokens = Vec::with_capacity(timers.len().saturating_mul(2));
-    for timer in timers {
-        tokens
-            .push(duration::approx_detailed_token_ms(timer.remaining_ms(now)));
-        tokens.push(u64::from(timer.paused));
-    }
-    let ids_changed = widget.tooltip_ids.len() != timers.len()
-        || widget
-            .tooltip_ids
-            .iter()
-            .zip(timers)
-            .any(|(id, timer)| id != &timer.id);
+    // The token the memo pass already computed for this timer, or the same
+    // token worked out here when no pass aligned one with the list.
+    let token_of =
+        |index: usize, timer: &Timer| match widget.memo.flips.get(index) {
+            Some(flip) if widget.memo.flips.len() == timers.len() => flip.token,
+            _ => duration::approx_detailed_token_ms(timer.remaining_ms(now)),
+        };
+    // A label or message change moves neither token nor id, so the cached
+    // rows themselves have to agree before the tooltip can stay put. Each
+    // entry keeps the id and token it was built from, so their agreement
+    // covers both.
     let entries_unchanged = widget.tooltip_cache.len() == timers.len()
         && widget
             .tooltip_cache
             .iter()
-            .zip(timers)
-            .zip(tokens.chunks(2))
-            .all(|((entry, timer), pair)| match pair {
-                [token, paused] => entry.matches(timer, *token, *paused != 0),
-                _ => false,
+            .zip(timers.iter())
+            .enumerate()
+            .all(|(index, (entry, timer))| {
+                entry.matches(timer, token_of(index, timer), timer.paused)
             });
-    if widget.tooltip_tokens == tokens && !ids_changed && entries_unchanged {
+    if entries_unchanged {
         return None;
     }
 
@@ -208,21 +218,19 @@ pub(super) fn tooltip(
     cache.resize_with(timers.len(), TooltipEntry::default);
     cache.truncate(timers.len());
     let mut rows = Vec::with_capacity(timers.len());
-    let mut token_iter = tokens.iter();
-    for (timer, entry) in timers.iter().zip(cache.iter_mut()) {
-        let token = token_iter.next().copied().unwrap_or_default();
-        let paused = token_iter.next().copied().unwrap_or_default() != 0;
-        let row = if entry.matches(timer, token, paused) {
+    for (index, (timer, entry)) in
+        timers.iter().zip(cache.iter_mut()).enumerate()
+    {
+        let token = token_of(index, timer);
+        let row = if entry.matches(timer, token, timer.paused) {
             entry.row.clone()
         } else {
             let row = tooltip_row(ctx, timer, now);
-            entry.store(timer, token, paused, row.clone());
+            entry.store(timer, token, timer.paused, row.clone());
             row
         };
         rows.push(row);
     }
-    widget.tooltip_tokens = tokens;
-    widget.tooltip_ids = timers.iter().map(|timer| timer.id.clone()).collect();
     widget.tooltip = None;
     Some(Value::Array(rows))
 }
@@ -230,13 +238,14 @@ pub(super) fn tooltip(
 fn tooltip_row(ctx: &Context, timer: &Timer, now: i64) -> Value {
     let value = if timer.paused {
         let left = duration::approx_detailed(timer.remaining_seconds(now));
-        tr(ctx, "bar.paused", &[("time", left)])
+        tr(ctx, "bar.paused", &[("time", &left)])
     } else {
         duration::approx_detailed(timer.remaining_seconds(now))
     };
-    let title = timer.message.clone().unwrap_or_else(|| {
-        tr(ctx, "bar.timer", &[("duration", timer.label.clone())])
-    });
+    let title = timer
+        .message
+        .clone()
+        .unwrap_or_else(|| tr(ctx, "bar.timer", &[("duration", &timer.label)]));
     json!({ "key": title, "value": value })
 }
 

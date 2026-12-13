@@ -6,8 +6,10 @@ use crate::math::quotient;
 
 pub use self::format::{approx, approx_detailed, clock, human};
 pub use self::parse::{parse, split};
-pub(crate) use self::schedule::next_detailed_change_ms;
 pub use self::schedule::{approx_detailed_token_ms, approx_token_ms};
+pub(crate) use self::schedule::{
+    next_coarse_change_ms, next_detailed_change_ms,
+};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;

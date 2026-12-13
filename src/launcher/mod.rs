@@ -9,11 +9,12 @@ use crate::duration;
 use crate::sync::lock;
 use crate::timer;
 
-use self::rows::{RowCache, rows, start_row};
+use self::rows::{RowCache, rows, start_row_from};
 
 struct Launcher {
     suppressed: bool,
     cache: Option<RowCache>,
+    start_cache: Option<(String, Vec<Value>)>,
 }
 
 impl Launcher {
@@ -21,6 +22,7 @@ impl Launcher {
         Self {
             suppressed: false,
             cache: None,
+            start_cache: None,
         }
     }
 }
@@ -54,7 +56,7 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
             if take_suppression(&source, &mut launcher.suppressed) {
                 return Ok(Vec::new());
             }
-            let rows = rows(ctx, &text, &mut launcher.cache);
+            let rows = rows(ctx, &text, &mut launcher);
             Ok(launcher_results(text, rows))
         }
         "activate" => {
@@ -77,12 +79,14 @@ pub fn global(ctx: &Context) -> Result<Vec<Op>> {
             let skip = take_suppression(&source, &mut suppressed);
             drop(suppressed);
             let query = text.trim_ascii();
-            let available = ctx.config_bool("always_available", false)
-                && duration::split(query).is_some();
-            if skip || !available {
+            let parsed = ctx
+                .config_bool("always_available", false)
+                .then(|| duration::split(query))
+                .flatten();
+            let Some((seconds, message)) = parsed.filter(|_| !skip) else {
                 return Ok(launcher_results(text, Vec::new()));
-            }
-            let row = start_row(ctx, query);
+            };
+            let row = start_row_from(ctx, seconds, message.as_deref());
             Ok(launcher_results(text, vec![row]))
         }
         "activate" => {

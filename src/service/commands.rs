@@ -3,7 +3,7 @@
 //! in the same start/stop/pause/resume actions.
 
 use noctalia_rs::{Context, Op};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::duration;
 use crate::i18n::tr;
@@ -166,13 +166,29 @@ fn command_seconds(command: &Value) -> Option<i64> {
 }
 
 fn command_id(command: &Value) -> Option<String> {
-    let value = command.get("id").or_else(|| command.get("n"))?;
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
+    // A present `id` never falls back, whatever its type.
+    if let Some(value) = command.get("id") {
+        return match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Bool(_)
+            | Value::Array(_)
+            | Value::Object(_)
+            | Value::Null => None,
+        };
+    }
+    let sequence = match command.get("n")? {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
         Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
-            None
+            return None;
         }
+    };
+    // A start carries no id. Name it for its entry, so two entries starting
+    // in one millisecond do not collide on the sequence alone.
+    match command.get("entry").and_then(Value::as_str) {
+        Some(entry) if !entry.is_empty() => Some(format!("{entry}-{sequence}")),
+        _ => Some(sequence),
     }
 }
 
@@ -189,11 +205,16 @@ pub(super) fn handle_command(
     let Some(sequence) = command.get("n").and_then(Value::as_i64) else {
         return false;
     };
-    if sequence <= service.last_command {
+    // Sequences are only monotonic within one entry. Two entries can issue
+    // the same sequence in one millisecond, so dedupe on the pair and keep
+    // the last sequence per entry. A command without an entry is an old
+    // command and dedupes under the empty key.
+    let entry = command.get("entry").and_then(Value::as_str).unwrap_or("");
+    if sequence <= service.last_commands.get(entry).copied().unwrap_or(0) {
         return false;
     }
-    service.last_command = sequence;
-    ops.push(Op::state(LAST_COMMAND_KEY, Value::from(sequence)));
+    service.last_commands.insert(entry.to_owned(), sequence);
+    ops.push(Op::state(LAST_COMMAND_KEY, json!(service.last_commands)));
     let Some(action) = command.get("action").and_then(Value::as_str) else {
         return false;
     };
@@ -270,6 +291,8 @@ pub(super) fn ipc(
 mod tests {
     use serde_json::json;
 
+    use crate::timer::{saved_last_commands, seed_sequence, start_command};
+
     use super::*;
     use crate::test_context;
 
@@ -341,5 +364,87 @@ mod tests {
         assert_eq!(command_id(&json!({ "id": true, "n": "one" })), None);
         assert_eq!(command_id(&json!({ "id": 42 })), Some("42".to_owned()));
         assert_eq!(command_id(&json!({ "n": "one" })), Some("one".to_owned()));
+        // A start carries no id, so the fallback names the issuing entry.
+        assert_eq!(
+            command_id(&json!({ "n": 7, "entry": "panel" })),
+            Some("panel-7".to_owned())
+        );
+        assert_eq!(
+            command_id(&json!({ "n": 7, "entry": "" })),
+            Some("7".to_owned())
+        );
+        assert_eq!(
+            command_id(&json!({ "n": 7, "entry": 3 })),
+            Some("7".to_owned())
+        );
+    }
+
+    /// Two entry processes seeded from the same saved sequence and sending in
+    /// the same millisecond compute the same `n`. Both commands must apply,
+    /// under distinct timer ids, and replaying either must not apply again.
+    #[test]
+    fn two_entries_in_one_millisecond_both_apply() {
+        const NOW: i64 = 1_800_000_000_000;
+        const SAVED: i64 = NOW - 1_000;
+        let send_from = |entry: &str, seconds: i64| {
+            let mut ctx = test_context::context(
+                "action",
+                json!({}),
+                json!({}),
+                json!({ "timed_last_command": SAVED }),
+            );
+            ctx.entry = entry.to_owned();
+            ctx.now_ms = NOW;
+            // A fresh process has no in-memory sequence. It seeds from the
+            // same saved value every other entry process seeded from.
+            seed_sequence(SAVED);
+            let op = start_command(&ctx, seconds, None);
+            serde_json::to_value(op).expect("op")["value"].clone()
+        };
+        let panel = send_from("panel", 60);
+        let launcher = send_from("launcher", 120);
+        assert_eq!(panel["n"], launcher["n"]);
+        let host_ctx = test_context::empty("host_callback");
+        let apply =
+            |service: &mut Service, command: &Value, ops: &mut Vec<Op>| {
+                handle_command(&host_ctx, service, command, ops)
+            };
+        let mut service = Service::new();
+        let mut ops = Vec::new();
+        assert!(apply(&mut service, &panel, &mut ops));
+        assert!(apply(&mut service, &launcher, &mut ops));
+        assert_eq!(service.timers.len(), 2);
+        let mut ids: Vec<&str> = service
+            .timers
+            .iter()
+            .map(|timer| timer.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["launcher-1800000000000", "panel-1800000000000"]);
+        // A replay of either command is stale for its own entry.
+        assert!(!apply(&mut service, &panel, &mut ops));
+        assert!(!apply(&mut service, &launcher, &mut ops));
+        assert_eq!(service.timers.len(), 2);
+        // The persisted value is the per entry map, and a restarted service
+        // seeded from it drops both commands as replays.
+        let saved = ops
+            .iter()
+            .rev()
+            .find_map(|op| {
+                let value = serde_json::to_value(op).expect("op");
+                (value["key"] == json!(LAST_COMMAND_KEY))
+                    .then_some(value["value"].clone())
+            })
+            .expect("saved last command");
+        assert_eq!(saved, json!({ "launcher": NOW, "panel": NOW }));
+        let mut restarted = Service::new();
+        restarted.last_commands = saved_last_commands(&test_context::context(
+            "load",
+            json!({}),
+            json!({}),
+            json!({ "timed_last_command": saved }),
+        ));
+        assert!(!apply(&mut restarted, &panel, &mut Vec::new()));
+        assert!(!apply(&mut restarted, &launcher, &mut Vec::new()));
     }
 }

@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use crate::math::quotient;
 
 pub use self::clock::{Clock, format_time};
-pub(crate) use self::commands::{saved_last_command, seed_sequence};
+pub(crate) use self::commands::{saved_last_commands, seed_sequence};
 pub use self::commands::{send, start_command, stop_all_command, toggle_id};
 
 /// Key the service publishes the timer list to. This is the bridge's shared

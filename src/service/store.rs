@@ -65,7 +65,7 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
 /// saved timers it could not read. A file with a timers array never reaches
 /// here: its bad entries are dropped and the cleaned list is rewritten
 /// under the same name.
-fn backup_corrupt(ctx: &Context, ops: &mut Vec<Op>) {
+fn backup_corrupt(ctx: &Context, ops: &mut Vec<Op>) -> bool {
     let mut backup =
         ctx.data_dir.join(format!("{FILE_NAME}.bak-{}", ctx.now_ms));
     let mut suffix = 1_i64;
@@ -76,14 +76,40 @@ fn backup_corrupt(ctx: &Context, ops: &mut Vec<Op>) {
         suffix = suffix.saturating_add(1);
     }
     match fs::rename(state_path(ctx), &backup) {
-        Ok(()) => ops.push(Op::log(format!(
-            "timed: backed up unreadable saved timers to {}",
-            backup.display()
-        ))),
-        Err(error) => ops.push(Op::log(format!(
-            "timed: cannot back up unreadable saved timers: {error}"
-        ))),
+        Ok(()) => {
+            ops.push(Op::log(format!(
+                "timed: backed up unreadable saved timers to {}",
+                backup.display()
+            )));
+            true
+        }
+        Err(error) => {
+            ops.push(Op::log(format!(
+                "timed: cannot back up unreadable saved timers: {error}"
+            )));
+            false
+        }
     }
+}
+
+/// Backs up the state file if it still holds a file that failed to parse as
+/// a whole, reporting whether a write may replace it. A missing file and a
+/// file with a timers array need no backup.
+fn backup_if_corrupt(ctx: &Context, ops: &mut Vec<Op>) -> bool {
+    let corrupt = match fs::read_to_string(state_path(ctx)) {
+        Ok(contents) => !has_timers_array(&contents),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    };
+    !corrupt || backup_corrupt(ctx, ops)
+}
+
+fn has_timers_array(contents: &str) -> bool {
+    serde_json::from_str::<Value>(contents)
+        .ok()
+        .as_ref()
+        .and_then(|value| value.get("timers"))
+        .and_then(Value::as_array)
+        .is_some()
 }
 
 /// Drops the timers past the cap, keeping the nearest ones because the list is
@@ -196,6 +222,14 @@ fn write_now(
     encoded: String,
 ) {
     service.last_write = Some(Instant::now());
+    // Until the first successful write, the file on disk is one we never
+    // confirmed. If its backup rename failed at load, retry it here and
+    // hold this write while it keeps failing, so a later flush cannot
+    // replace the corrupt file without a backup.
+    if service.saved.is_none() && !backup_if_corrupt(ctx, ops) {
+        service.pending = Some(encoded);
+        return;
+    }
     match file::write_atomic(&state_path(ctx), &encoded) {
         Ok(()) => {
             service.saved = Some(encoded);
@@ -374,5 +408,40 @@ mod tests {
         assert_eq!(service.timers[0].id, "good");
         assert!(state_path(&ctx).exists());
         assert!(!backup_path(&ctx, 1_000_000).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_backup_is_retried_before_the_next_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let truncated = "{\"timers\":[{\"id\":\"one\"";
+        let mut ctx = test_context::empty("init");
+        ctx.now_ms = 123_456;
+        fs::write(state_path(&ctx), truncated).expect("seed timers file");
+        fs::set_permissions(&ctx.data_dir, fs::Permissions::from_mode(0o555))
+            .expect("read-only data dir");
+        let mut service = Service::new();
+        let mut ops = Vec::new();
+        load(&ctx, &mut service, &mut ops);
+        publish(&ctx, &mut service, &mut ops);
+        let held = service.pending.is_some();
+        fs::set_permissions(&ctx.data_dir, fs::Permissions::from_mode(0o755))
+            .expect("writable data dir");
+        assert_eq!(service.timers.len(), 0);
+        assert!(held);
+        assert_eq!(
+            fs::read_to_string(state_path(&ctx)).expect("corrupt file"),
+            truncated
+        );
+        flush(&ctx, &mut service, &mut ops);
+        assert_eq!(
+            fs::read_to_string(state_path(&ctx)).expect("fresh file"),
+            "{\"timers\":[]}"
+        );
+        assert_eq!(
+            fs::read_to_string(backup_path(&ctx, 123_456)).expect("backup"),
+            truncated
+        );
     }
 }

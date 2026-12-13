@@ -16,6 +16,7 @@ mod commands;
 mod notify;
 mod store;
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -24,7 +25,7 @@ use noctalia_rs::{Context, Op, Result};
 use crate::i18n::tr;
 use crate::sync::lock;
 use crate::timer::{
-    COMMAND_KEY, Timer, message_or_label, saved_last_command, seed_sequence,
+    COMMAND_KEY, Timer, message_or_label, saved_last_commands, seed_sequence,
     sort,
 };
 
@@ -39,7 +40,7 @@ const MAX_INTERVAL_MS: i64 = 86_400_000;
 )]
 struct Service {
     timers: Vec<Timer>,
-    last_command: i64,
+    last_commands: BTreeMap<String, i64>,
     ipc_id_seq: i64,
     saved: Option<String>,
     pending: Option<String>,
@@ -53,7 +54,7 @@ impl Service {
     const fn new() -> Self {
         Self {
             timers: Vec::new(),
-            last_command: 0,
+            last_commands: BTreeMap::new(),
             ipc_id_seq: 0,
             saved: None,
             pending: None,
@@ -115,7 +116,7 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
 
 fn start(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     service.loaded = true;
-    service.last_command = saved_last_command(ctx);
+    service.last_commands = saved_last_commands(ctx);
     load(ctx, service, ops);
     ops.push(Op::state_watch(COMMAND_KEY, "command"));
     // Expire first so a finished timer cannot hold a slot against a command
@@ -125,7 +126,7 @@ fn start(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     if let Some(command) = ctx.host.get("timed_command") {
         handle_command(ctx, service, command, ops);
     }
-    seed_sequence(service.last_command);
+    seed_sequence(service.last_commands.values().max().copied().unwrap_or(0));
     sort(&mut service.timers);
     trim(service, ops);
     commit(ctx, service, ops);

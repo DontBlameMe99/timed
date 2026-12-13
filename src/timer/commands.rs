@@ -1,6 +1,7 @@
 //! The timer command channel: entries publish a command and the service
 //! applies it.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use noctalia_rs::{Context, Op};
@@ -18,12 +19,36 @@ pub fn seed_sequence(value: i64) {
     *lock(&SEQUENCE) = Some(value);
 }
 
-/// The last command sequence the host saved, or 0 when there is none.
+/// The last sequence this entry saved, or 0 when there is none. The saved
+/// value is a per entry map. A plain number is the old global sequence, and
+/// it seeds every entry.
 pub fn saved_last_command(ctx: &Context) -> i64 {
-    ctx.host
-        .get("timed_last_command")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
+    match ctx.host.get("timed_last_command") {
+        Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
+        Some(Value::Object(map)) => {
+            map.get(&ctx.entry).and_then(Value::as_i64).unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// Every entry's last saved sequence. The old plain number form counts as
+/// the entry-less key, which is where commands without an entry dedupe.
+pub fn saved_last_commands(ctx: &Context) -> BTreeMap<String, i64> {
+    match ctx.host.get("timed_last_command") {
+        Some(Value::Number(number)) => {
+            number.as_i64().map_or_else(BTreeMap::new, |value| {
+                BTreeMap::from([(String::new(), value)])
+            })
+        }
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter_map(|(entry, value)| {
+                value.as_i64().map(|sequence| (entry.clone(), sequence))
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    }
 }
 
 fn next_sequence(ctx: &Context) -> i64 {
@@ -34,11 +59,13 @@ fn next_sequence(ctx: &Context) -> i64 {
     next
 }
 
-/// Publishes a command for the service. Every command carries a sequence
-/// number so a stale write is ignored.
+/// Publishes a command for the service. Every command carries this entry's
+/// id and a sequence number, so two entries sending in the same millisecond
+/// stay distinct and a stale write is ignored.
 #[must_use]
 pub fn send(ctx: &Context, mut command: Value) -> Op {
     if let Some(object) = command.as_object_mut() {
+        object.insert("entry".to_owned(), json!(ctx.entry));
         object.insert("n".to_owned(), json!(next_sequence(ctx)));
     }
     Op::state(COMMAND_KEY, command)
@@ -79,6 +106,38 @@ pub fn toggle_id(ctx: &Context, id: &str) -> Option<Op> {
 mod tests {
     use super::*;
     use crate::test_context;
+
+    #[test]
+    fn saved_sequences_read_the_map_and_the_old_number() {
+        let ctx = |entry: &str, saved: Value| {
+            let mut ctx = test_context::context(
+                "action",
+                json!({}),
+                json!({}),
+                json!({ "timed_last_command": saved }),
+            );
+            ctx.entry = entry.to_owned();
+            ctx
+        };
+        let map = json!({ "panel": 10, "launcher": 20, "timed": "soon" });
+        assert_eq!(saved_last_command(&ctx("panel", map.clone())), 10);
+        assert_eq!(saved_last_command(&ctx("launcher", map.clone())), 20);
+        assert_eq!(saved_last_command(&ctx("timed", map.clone())), 0);
+        assert_eq!(saved_last_command(&ctx("panel", json!(7))), 7);
+        assert_eq!(saved_last_command(&ctx("panel", json!(null))), 0);
+        assert_eq!(
+            saved_last_commands(&ctx("panel", map)),
+            BTreeMap::from([
+                ("panel".to_owned(), 10),
+                ("launcher".to_owned(), 20),
+            ])
+        );
+        assert_eq!(
+            saved_last_commands(&ctx("panel", json!(7))),
+            BTreeMap::from([(String::new(), 7)])
+        );
+        assert!(saved_last_commands(&ctx("panel", json!("soon"))).is_empty());
+    }
 
     /// Toggling a timer must not need a complete entry (#39): a missing or
     /// untyped `paused` reads as running, and any id in the list toggles.

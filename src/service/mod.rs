@@ -2,8 +2,10 @@ mod commands;
 mod notify;
 mod store;
 
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Instant;
 
 use noctalia_rs::{Context, Op, Result};
@@ -29,7 +31,7 @@ struct Service {
     last_commands: BTreeMap<String, i64>,
     ipc_id_seq: i64,
     saved: Option<String>,
-    pending: Option<String>,
+    pending: bool,
     sync_write: bool,
     last_write: Option<Instant>,
     interval: Option<i64>,
@@ -43,7 +45,7 @@ impl Service {
             last_commands: BTreeMap::new(),
             ipc_id_seq: 0,
             saved: None,
-            pending: None,
+            pending: false,
             sync_write: false,
             last_write: None,
             interval: None,
@@ -54,14 +56,70 @@ impl Service {
 
 static SERVICE: Mutex<Service> = Mutex::new(Service::new());
 
+/// Mirrors of the service fields a tick with nothing due reads, kept beside
+/// the lock so that tick can answer without taking it or asking the clock
+/// whether a write is due. Every pass that ends in a commit or a flush
+/// rewrites them from the service before it returns, and a tick whose
+/// mirrors say anything could move takes the full pass instead.
+static TICK_LOADED: AtomicBool = AtomicBool::new(false);
+static TICK_PENDING: AtomicBool = AtomicBool::new(false);
+static TICK_NEXT_EXPIRY: AtomicI64 = AtomicI64::new(i64::MAX);
+static TICK_INTERVAL: AtomicI64 = AtomicI64::new(0);
+
+fn sync_tick_mirror(service: &Service) {
+    TICK_LOADED.store(service.loaded, Ordering::Relaxed);
+    TICK_PENDING.store(service.pending, Ordering::Relaxed);
+    let next_expiry = service
+        .timers
+        .iter()
+        .find(|timer| !timer.paused)
+        .map_or(i64::MAX, |timer| timer.ends_at.unwrap_or(i64::MIN));
+    TICK_NEXT_EXPIRY.store(next_expiry, Ordering::Relaxed);
+    TICK_INTERVAL.store(service.interval.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Whether this pass can only reschedule to the interval already set: the
+/// service is loaded, no write waits out its window, no timer has finished,
+/// and the delay to the next expiry still reads as the interval on record.
+fn tick_idle(ctx: &Context) -> bool {
+    if ctx.event != "update" && ctx.event != "resume" {
+        return false;
+    }
+    if !TICK_LOADED.load(Ordering::Relaxed)
+        || TICK_PENDING.load(Ordering::Relaxed)
+    {
+        return false;
+    }
+    let next_expiry = TICK_NEXT_EXPIRY.load(Ordering::Relaxed);
+    let now = ctx.now_ms;
+    if now >= next_expiry {
+        return false;
+    }
+    let delay = if next_expiry == i64::MAX {
+        MAX_INTERVAL_MS
+    } else {
+        next_expiry
+            .saturating_sub(now)
+            .saturating_add(50)
+            .clamp(100, MAX_INTERVAL_MS)
+    };
+    TICK_INTERVAL.load(Ordering::Relaxed) == delay
+}
+
+/// Handles one service event.
+///
 /// # Errors
 /// The signature matches the entry contract. This handler does not fail.
 pub fn update(ctx: &Context) -> Result<Vec<Op>> {
+    if tick_idle(ctx) {
+        return Ok(Vec::new());
+    }
     let mut service = lock(&SERVICE);
     let mut ops = Vec::new();
 
     if !service.loaded {
         start(ctx, &mut service, &mut ops);
+        sync_tick_mirror(&service);
         return Ok(ops);
     }
     flush_due(ctx, &mut service, &mut ops);
@@ -78,7 +136,7 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
         }
         "ipc" => changed = ipc(ctx, &mut service, &mut ops),
         "host_callback" => {
-            if ctx.payload_str("id").as_deref() == Some("command")
+            if ctx.payload.get("id").and_then(Value::as_str) == Some("command")
                 && let Some(command) = ctx.payload_arg(0)
             {
                 changed = handle_command(ctx, &mut service, command, &mut ops);
@@ -92,6 +150,7 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "exit" {
         flush(ctx, &mut service, &mut ops);
     }
+    sync_tick_mirror(&service);
 
     Ok(ops)
 }

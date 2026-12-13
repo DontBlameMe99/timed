@@ -1,5 +1,6 @@
 use noctalia_rs::{Context, Op};
-use serde_json::{Value, json};
+use serde_json::Value;
+use std::borrow::Cow;
 
 use crate::duration;
 use crate::i18n::tr;
@@ -155,11 +156,12 @@ fn command_seconds(command: &Value) -> Option<i64> {
     Some(number.floor() as i64)
 }
 
-fn command_id(command: &Value) -> Option<String> {
+fn command_id(command: &Value) -> Option<Cow<'_, str>> {
+    // A present `id` never falls back, whatever its type.
     if let Some(value) = command.get("id") {
         return match value {
-            Value::String(text) => Some(text.clone()),
-            Value::Number(number) => Some(number.to_string()),
+            Value::String(text) => Some(Cow::Borrowed(text.as_str())),
+            Value::Number(number) => Some(Cow::Owned(number.to_string())),
             Value::Bool(_)
             | Value::Array(_)
             | Value::Object(_)
@@ -167,14 +169,16 @@ fn command_id(command: &Value) -> Option<String> {
         };
     }
     let sequence = match command.get("n")? {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
+        Value::String(text) => Cow::Borrowed(text.as_str()),
+        Value::Number(number) => Cow::Owned(number.to_string()),
         Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
             return None;
         }
     };
     match command.get("entry").and_then(Value::as_str) {
-        Some(entry) if !entry.is_empty() => Some(format!("{entry}-{sequence}")),
+        Some(entry) if !entry.is_empty() => {
+            Some(Cow::Owned(format!("{entry}-{sequence}")))
+        }
         _ => Some(sequence),
     }
 }
@@ -193,13 +197,21 @@ pub(super) fn handle_command(
         return false;
     };
     let entry = command.get("entry").and_then(Value::as_str).unwrap_or("");
-    // Sequences are only monotonic within one entry. Two entries can issue the same
-    // sequence in one millisecond, so dedupe on the (entry, sequence) pair.
-    if sequence <= service.last_commands.get(entry).copied().unwrap_or(0) {
+    if let Some(current) = service.last_commands.get_mut(entry) {
+        if sequence <= *current {
+            return false;
+        }
+        *current = sequence;
+    } else if sequence > 0 {
+        service.last_commands.insert(entry.to_owned(), sequence);
+    } else {
         return false;
     }
-    service.last_commands.insert(entry.to_owned(), sequence);
-    ops.push(Op::state(LAST_COMMAND_KEY, json!(service.last_commands)));
+    let mut saved = serde_json::Map::new();
+    for (name, seen) in &service.last_commands {
+        saved.insert(name.clone(), Value::Number((*seen).into()));
+    }
+    ops.push(Op::state(LAST_COMMAND_KEY, Value::Object(saved)));
     let Some(action) = command.get("action").and_then(Value::as_str) else {
         return false;
     };
@@ -343,21 +355,21 @@ mod tests {
 
     #[test]
     fn command_id_follows_the_presence_rules() {
-        assert_eq!(command_id(&json!({ "id": true, "n": "one" })), None);
-        assert_eq!(command_id(&json!({ "id": 42 })), Some("42".to_owned()));
-        assert_eq!(command_id(&json!({ "n": "one" })), Some("one".to_owned()));
+        let id_of =
+            |command: &Value| command_id(command).as_deref().map(str::to_owned);
+        assert_eq!(id_of(&json!({ "id": true, "n": "one" })), None);
+        assert_eq!(id_of(&json!({ "id": 42 })), Some("42".to_owned()));
+        assert_eq!(id_of(&json!({ "n": "one" })), Some("one".to_owned()));
+        // A start carries no id, so the fallback names the issuing entry.
         assert_eq!(
-            command_id(&json!({ "n": 7, "entry": "panel" })),
+            id_of(&json!({ "n": 7, "entry": "panel" })),
             Some("panel-7".to_owned())
         );
         assert_eq!(
-            command_id(&json!({ "n": 7, "entry": "" })),
+            id_of(&json!({ "n": 7, "entry": "" })),
             Some("7".to_owned())
         );
-        assert_eq!(
-            command_id(&json!({ "n": 7, "entry": 3 })),
-            Some("7".to_owned())
-        );
+        assert_eq!(id_of(&json!({ "n": 7, "entry": 3 })), Some("7".to_owned()));
     }
 
     #[test]

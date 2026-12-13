@@ -7,10 +7,9 @@ use noctalia_rs::{Context, Op};
 use serde_json::Value;
 
 use super::Widget;
-use super::label::{badge_role, color, count_text};
+use super::label::{color, count_text};
 use crate::file;
 use crate::timer::Timer;
-use crate::urgency::Colors;
 
 const RING_SIZE: u32 = 26;
 const RING_VIEWBOX: u32 = 40;
@@ -24,7 +23,7 @@ pub(super) struct Ring<'a> {
     pub(super) timer: Option<&'a Timer>,
     pub(super) count: usize,
     pub(super) show_count: bool,
-    pub(super) colors: &'a Colors,
+    pub(super) badge: &'a str,
 }
 
 impl Ring<'_> {
@@ -33,7 +32,7 @@ impl Ring<'_> {
         ctx: &'a Context,
     ) -> (&'a str, &'a str, &'a str, u16, Option<usize>) {
         let now = ctx.now_ms;
-        let role = badge_role(self.timer, now, self.colors);
+        let role = self.badge;
         let step = self
             .timer
             .filter(|timer| timer.seconds > 0)

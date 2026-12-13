@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use noctalia_rs::{Context, Op};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::duration::MAX_SECONDS;
 use crate::file;
@@ -145,21 +145,93 @@ fn normalize(saved: &Value) -> Option<Timer> {
 const WRITE_WINDOW: Duration = Duration::from_millis(100);
 
 pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
-    let list = json!({ "timers": &service.timers });
-    let encoded = list.to_string();
-    ops.push(Op::state(STATE_KEY, list));
-    // Creations and removals write synchronously. A deferred write can be lost when the
-    // host ends the process, which would resurrect a removed timer on restart.
+    ops.push(Op::state(STATE_KEY, timers_value(&service.timers)));
+    // A creation or a removal asks for a synchronous write: those are the
+    // changes a crash must not lose, and the ones a burst debounce would
+    // strand in memory. A debounced publish writes nothing yet: the list is
+    // encoded only when the write lands, so a burst encodes once, not per
+    // commit it overwrites.
     let sync = mem::take(&mut service.sync_write);
-    if service.saved.as_deref() == Some(encoded.as_str()) {
-        service.pending = None;
-        return;
-    }
     if sync || write_due(service) {
-        write_now(ctx, service, ops, encoded);
+        write_now(ctx, service, ops);
     } else {
-        service.pending = Some(encoded);
+        service.pending = true;
     }
+}
+
+/// The published list as the state op carries it: one entry per timer, with
+/// the same fields its serialized form keeps.
+fn timers_value(timers: &[Timer]) -> Value {
+    let mut list = serde_json::Map::new();
+    list.insert(
+        "timers".to_owned(),
+        Value::Array(timers.iter().map(timer_value).collect()),
+    );
+    Value::Object(list)
+}
+
+fn timer_value(timer: &Timer) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert("id".to_owned(), Value::String(timer.id.clone()));
+    object.insert("seconds".to_owned(), Value::Number(timer.seconds.into()));
+    object.insert("label".to_owned(), Value::String(timer.label.clone()));
+    if let Some(message) = &timer.message {
+        object.insert("message".to_owned(), Value::String(message.clone()));
+    }
+    object.insert("paused".to_owned(), Value::Bool(timer.paused));
+    if let Some(ends_at) = timer.ends_at {
+        object.insert("endsAt".to_owned(), Value::Number(ends_at.into()));
+    }
+    if let Some(paused_ms) = timer.paused_ms {
+        object
+            .insert("remainingMs".to_owned(), Value::Number(paused_ms.into()));
+    }
+    Value::Object(object)
+}
+
+/// The list in the file's own spelling.
+///
+/// The keys run in the order the old value round trip sorted them, so a file
+/// this writes reads byte for byte like one that round trip wrote, and the
+/// saved copy compares equal against either.
+#[derive(serde::Serialize)]
+struct StoredList<'a> {
+    timers: Vec<StoredTimer<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct StoredTimer<'a> {
+    #[serde(rename = "endsAt", skip_serializing_if = "Option::is_none")]
+    ends_at: Option<i64>,
+    id: &'a str,
+    label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    paused: bool,
+    #[serde(rename = "remainingMs", skip_serializing_if = "Option::is_none")]
+    paused_ms: Option<i64>,
+    seconds: i64,
+}
+
+impl<'a> From<&'a Timer> for StoredTimer<'a> {
+    fn from(timer: &'a Timer) -> Self {
+        Self {
+            ends_at: timer.ends_at,
+            id: &timer.id,
+            label: &timer.label,
+            message: timer.message.as_deref(),
+            paused: timer.paused,
+            paused_ms: timer.paused_ms,
+            seconds: timer.seconds,
+        }
+    }
+}
+
+fn encode_timers(timers: &[Timer]) -> String {
+    let stored = StoredList {
+        timers: timers.iter().map(StoredTimer::from).collect(),
+    };
+    serde_json::to_string(&stored).unwrap_or_default()
 }
 
 pub(super) fn flush_due(
@@ -167,49 +239,44 @@ pub(super) fn flush_due(
     service: &mut Service,
     ops: &mut Vec<Op>,
 ) {
-    if write_due(service) {
+    if service.pending && write_due(service) {
         flush(ctx, service, ops);
     }
 }
 
 pub(super) fn flush(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
-    let Some(encoded) = service.pending.take() else {
+    if !service.pending {
         return;
-    };
-    write_now(ctx, service, ops, encoded);
+    }
+    write_now(ctx, service, ops);
 }
-
 fn write_due(service: &Service) -> bool {
     service
         .last_write
         .is_none_or(|last| last.elapsed() >= WRITE_WINDOW)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the context, service, op sink, and encoded list"
-)]
-fn write_now(
-    ctx: &Context,
-    service: &mut Service,
-    ops: &mut Vec<Op>,
-    encoded: String,
-) {
+fn write_now(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
+    let encoded = encode_timers(&service.timers);
+    if service.saved.as_deref() == Some(encoded.as_str()) {
+        service.pending = false;
+        return;
+    }
     service.last_write = Some(Instant::now());
     // Until the first successful write the on-disk file is unconfirmed. Hold the write while
     // its backup rename keeps failing, so the corrupt file is not replaced without a backup.
     if service.saved.is_none() && !backup_if_corrupt(ctx, ops) {
-        service.pending = Some(encoded);
+        service.pending = true;
         return;
     }
     match file::write_atomic(&state_path(ctx), &encoded) {
         Ok(()) => {
             service.saved = Some(encoded);
-            service.pending = None;
+            service.pending = false;
         }
         Err(error) => {
             ops.push(Op::log(format!("timed: cannot save timers: {error}")));
-            service.pending = Some(encoded);
+            service.pending = true;
         }
     }
 }
@@ -285,6 +352,33 @@ mod tests {
             normalize(&serde_json::to_value(&paused_timer).expect("saved")),
             Some(paused_timer)
         );
+    }
+
+    #[test]
+    fn encoded_timers_match_the_value_spelling() {
+        let tricky = Timer {
+            id: "a\"b\\c".to_owned(),
+            seconds: -5,
+            label: "line\nbreak\ttab\u{8}\u{c}\u{1} café \u{7f}".to_owned(),
+            message: Some("bell\u{7}".to_owned()),
+            paused: true,
+            ends_at: None,
+            paused_ms: Some(7_000),
+        };
+        let plain = Timer {
+            id: "one".to_owned(),
+            seconds: 60,
+            label: "1m".to_owned(),
+            message: None,
+            paused: false,
+            ends_at: Some(60_000),
+            paused_ms: None,
+        };
+        for timers in [Vec::new(), vec![plain.clone()], vec![tricky, plain]] {
+            let spelled = json!({ "timers": &timers }).to_string();
+            assert_eq!(encode_timers(&timers), spelled);
+            assert_eq!(timers_value(&timers), json!({ "timers": &timers }));
+        }
     }
 
     fn load_from(contents: &str, now: i64) -> (Context, Service, Vec<Op>) {
@@ -397,7 +491,7 @@ mod tests {
         let mut ops = Vec::new();
         load(&ctx, &mut service, &mut ops);
         publish(&ctx, &mut service, &mut ops);
-        let held = service.pending.is_some();
+        let held = service.pending;
         fs::set_permissions(&ctx.data_dir, fs::Permissions::from_mode(0o755))
             .expect("writable data dir");
         assert_eq!(service.timers.len(), 0);
@@ -414,6 +508,36 @@ mod tests {
         assert_eq!(
             fs::read_to_string(backup_path(&ctx, 123_456)).expect("backup"),
             truncated
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn faithful_saved_list_is_not_rewritten() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::slice;
+
+        let saved = Timer {
+            id: "one".to_owned(),
+            seconds: 60,
+            label: "1m".to_owned(),
+            message: None,
+            paused: false,
+            ends_at: Some(61_000),
+            paused_ms: None,
+        };
+        let contents = encode_timers(slice::from_ref(&saved));
+        let (ctx, mut service, mut ops) = load_from(&contents, 1_000);
+        fs::set_permissions(&ctx.data_dir, fs::Permissions::from_mode(0o555))
+            .expect("read-only data dir");
+        publish(&ctx, &mut service, &mut ops);
+        fs::set_permissions(&ctx.data_dir, fs::Permissions::from_mode(0o755))
+            .expect("writable data dir");
+        assert!(!service.pending);
+        assert_eq!(ops.len(), 1, "only the state op, no save error log");
+        assert_eq!(
+            fs::read_to_string(state_path(&ctx)).expect("saved file"),
+            contents
         );
     }
 }

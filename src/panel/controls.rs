@@ -6,7 +6,27 @@ use crate::duration;
 use crate::i18n::tr;
 use crate::timer;
 
-pub(super) fn footer(ctx: &Context, panel: &Panel) -> ui::UiNode {
+/// The input row and, under it, the message for a duration the panel could not
+/// read.
+pub(super) fn footer(ctx: &Context, panel: &mut Panel) -> ui::UiNode {
+    if let Some((input_key, text, error, node)) = &panel.footer_cache
+        && *input_key == panel.input_key
+        && text == &panel.new_text
+        && error == &panel.error
+    {
+        return node.clone();
+    }
+    let node = footer_node(ctx, panel);
+    panel.footer_cache = Some((
+        panel.input_key,
+        panel.new_text.clone(),
+        panel.error.clone(),
+        node.clone(),
+    ));
+    node
+}
+
+fn footer_node(ctx: &Context, panel: &Panel) -> ui::UiNode {
     let mut children = vec![input_row(ctx, panel)];
     if let Some(error) = &panel.error {
         children.push(ui::label(

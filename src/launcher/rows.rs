@@ -1,6 +1,7 @@
 use noctalia_rs::Context;
 use serde_json::{Value, json};
 
+use super::Launcher;
 use crate::duration;
 use crate::i18n::tr;
 use crate::redraw::Redraw;
@@ -29,6 +30,11 @@ struct QueryKey<'a> {
 }
 
 impl RowCache {
+    /// The remembered rows, when nothing a row shows has changed.
+    ///
+    /// The tokens are recorded even on a token miss, so the next query compares
+    /// against the times this one drew. The caller reads the key once and hands
+    /// it in, so a hit does not read the host's settings a second time.
     fn cached_rows(&mut self, key: &QueryKey<'_>) -> Option<Vec<Value>> {
         if self.verb != key.verb
             || match (self.revision, key.revision) {
@@ -55,7 +61,7 @@ fn count_text(ctx: &Context, count: usize) -> String {
     tr(
         ctx,
         "launcher.active_count",
-        &[("count", count.to_string())],
+        &[("count", &count.to_string())],
     )
 }
 
@@ -102,20 +108,29 @@ pub(super) fn start_row(ctx: &Context, query: &str) -> Value {
             "alert-triangle",
         );
     };
+    start_row_from(ctx, seconds, message.as_deref())
+}
+
+/// The row that starts a timer of `seconds`, saying so with its message.
+pub(super) fn start_row_from(
+    ctx: &Context,
+    seconds: i64,
+    message: Option<&str>,
+) -> Value {
     let label = duration::human(seconds);
-    let subtitle = message.as_ref().map_or_else(
+    let subtitle = message.map_or_else(
         || label.clone(),
         |text| {
             tr(
                 ctx,
                 "launcher.message",
-                &[("duration", label.clone()), ("message", text.clone())],
+                &[("duration", &label), ("message", text)],
             )
         },
     );
     row(
         &format!("start:{seconds}:{}", message.unwrap_or_default()),
-        &tr(ctx, "launcher.start", &[("time", label)]),
+        &tr(ctx, "launcher.start", &[("time", &label)]),
         &subtitle,
         "clock",
     )
@@ -133,19 +148,15 @@ fn action_row(
 ) -> Value {
     let remaining = timer.remaining_seconds(clock.now);
     let subtitle = if timer.paused {
-        tr(
-            ctx,
-            "launcher.paused_at",
-            &[("duration", duration::approx(remaining))],
-        )
+        let duration = duration::approx(remaining);
+        tr(ctx, "launcher.paused_at", &[("duration", &duration)])
     } else {
+        let time = timer.ends_at_text(ctx, clock);
+        let duration = duration::approx(remaining);
         tr(
             ctx,
             "launcher.ends_at",
-            &[
-                ("time", timer.ends_at_text(ctx, clock)),
-                ("duration", duration::approx(remaining)),
-            ],
+            &[("time", &time), ("duration", &duration)],
         )
     };
     let glyph = match name {
@@ -166,6 +177,11 @@ fn action_row(
     )
 }
 
+/// Records the values a row's time text is built from, so a redraw can tell
+/// whether anything on screen would change.
+///
+/// The flag marks a timer that still has more than a day to run, because the
+/// drawn text switches to days there.
 fn record_time_tokens(
     timers: &[Timer],
     now: i64,
@@ -213,25 +229,28 @@ fn rows_for(
     }
 
     let clock = Clock::read(ctx);
-    let timers = timer::list(ctx);
+    let mut timers = cache.take().map_or_else(Vec::new, |old| old.timers);
+    timer::list_into(ctx, &mut timers);
     let mut tokens = Vec::with_capacity(timers.len());
     record_time_tokens(&timers, clock.now, &mut tokens);
-    let rows: Vec<Value> = timers
+    let built: Vec<Value> = timers
         .iter()
         .filter(|timer| paused.is_none_or(|want| timer.paused == want))
         .map(|timer| action_row(ctx, verb, timer, &clock))
         .collect();
-    if rows.is_empty() {
-        return vec![empty_row(ctx)];
-    }
+    let rows = if built.is_empty() {
+        vec![empty_row(ctx)]
+    } else {
+        built
+    };
     *cache = Some(RowCache {
         verb: verb.to_owned(),
         revision,
         state: state.cloned(),
         timers,
         redraw: Redraw::showing(tokens),
-        time: clock.time,
-        date: clock.date,
+        time: clock.time.into_owned(),
+        date: clock.date.into_owned(),
         rows: rows.clone(),
     });
     rows
@@ -240,14 +259,14 @@ fn rows_for(
 pub(super) fn rows(
     ctx: &Context,
     text: &str,
-    cache: &mut Option<RowCache>,
+    launcher: &mut Launcher,
 ) -> Vec<Value> {
     let query = text.trim_ascii();
     match query {
         "" => vec![start_hint_row(ctx)],
-        "pause" => rows_for(ctx, "pause", Some(false), cache),
-        "resume" => rows_for(ctx, "resume", Some(true), cache),
-        "stop" => rows_for(ctx, "stop", None, cache),
+        "pause" => rows_for(ctx, "pause", Some(false), &mut launcher.cache),
+        "resume" => rows_for(ctx, "resume", Some(true), &mut launcher.cache),
+        "stop" => rows_for(ctx, "stop", None, &mut launcher.cache),
         "stop all" => {
             let total = timer::list(ctx).len();
             if total == 0 {
@@ -261,7 +280,16 @@ pub(super) fn rows(
                 )]
             }
         }
-        _ => vec![start_row(ctx, query)],
+        _ => {
+            if let Some((cached, cached_rows)) = &launcher.start_cache
+                && cached == query
+            {
+                return cached_rows.clone();
+            }
+            let rows = vec![start_row(ctx, query)];
+            launcher.start_cache = Some((query.to_owned(), rows.clone()));
+            rows
+        }
     }
 }
 
@@ -280,25 +308,19 @@ mod tests {
             json!("start:3900:wake up")
         );
         assert_eq!(start_row(&ctx, "nope")["id"], json!("invalid"));
-        assert_eq!(rows(&ctx, "", &mut launcher.cache)[0]["id"], json!("new"));
+        assert_eq!(rows(&ctx, "", &mut launcher)[0]["id"], json!("new"));
+        assert_eq!(rows(&ctx, "pause", &mut launcher)[0]["id"], json!("empty"));
         assert_eq!(
-            rows(&ctx, "pause", &mut launcher.cache)[0]["id"],
+            rows(&ctx, "resume", &mut launcher)[0]["id"],
+            json!("empty")
+        );
+        assert_eq!(rows(&ctx, "stop", &mut launcher)[0]["id"], json!("empty"));
+        assert_eq!(
+            rows(&ctx, "stop all", &mut launcher)[0]["id"],
             json!("empty")
         );
         assert_eq!(
-            rows(&ctx, "resume", &mut launcher.cache)[0]["id"],
-            json!("empty")
-        );
-        assert_eq!(
-            rows(&ctx, "stop", &mut launcher.cache)[0]["id"],
-            json!("empty")
-        );
-        assert_eq!(
-            rows(&ctx, "stop all", &mut launcher.cache)[0]["id"],
-            json!("empty")
-        );
-        assert_eq!(
-            rows(&ctx, "5", &mut launcher.cache)[0]["id"],
+            rows(&ctx, "5", &mut launcher)[0]["id"],
             json!("start:300:")
         );
     }
@@ -325,18 +347,18 @@ mod tests {
             test_context::context("query", json!({}), timers("10m"), host);
         let mut launcher = Launcher::new();
 
-        let first = rows(&ctx, "pause", &mut launcher.cache);
+        let first = rows(&ctx, "pause", &mut launcher);
         ctx.now_ms = now.saturating_add(1_000);
-        assert_eq!(rows(&ctx, "pause", &mut launcher.cache), first);
+        assert_eq!(rows(&ctx, "pause", &mut launcher), first);
 
         ctx.now_ms = now.saturating_add(31_000);
-        let later = rows(&ctx, "pause", &mut launcher.cache);
+        let later = rows(&ctx, "pause", &mut launcher);
         assert_ne!(later, first);
         assert!(serde_json::to_string(&later).expect("row").contains("9m"));
 
         ctx.now_ms = now;
         ctx.state = timers("changed");
-        let changed = rows(&ctx, "pause", &mut launcher.cache);
+        let changed = rows(&ctx, "pause", &mut launcher);
         assert_ne!(changed, first);
         assert!(
             serde_json::to_string(&changed)

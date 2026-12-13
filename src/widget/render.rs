@@ -20,10 +20,11 @@ pub(super) fn render(ctx: &Context, widget: &mut Widget) -> Vec<Op> {
     if memo_hit(ctx, widget) {
         return Vec::new();
     }
-    let config = Config::read(ctx);
+    let config = widget.config.take().unwrap_or_else(|| Config::read(ctx));
     let timers = mem::take(&mut widget.memo.timers);
     let ops = render_timers(ctx, widget, &timers, &config);
     widget.memo.timers = timers;
+    widget.config = Some(config);
     ops
 }
 
@@ -37,7 +38,7 @@ fn render_timers(
     timers: &[Timer],
     config: &Config,
 ) -> Vec<Op> {
-    let mut ops = Vec::new();
+    let mut ops = Vec::with_capacity(6);
 
     if let Some(op) = widget.published.update(&config.colors) {
         ops.push(op);
@@ -146,7 +147,7 @@ fn draw_ring(
         timer: fallback.nearest,
         count: fallback.count,
         show_count: config.show_count,
-        colors: &config.colors,
+        badge: fallback.badge,
     };
     if !widget.write_ring(ctx, &ring, ops) {
         widget.memo.invalidate();

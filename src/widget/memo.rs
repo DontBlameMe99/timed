@@ -2,6 +2,7 @@ use noctalia_rs::Context;
 use serde_json::Value;
 
 use super::Widget;
+use super::label::Config;
 use super::ring::RING_STEPS;
 use super::schedule::next_ring_change_ms;
 use crate::duration;
@@ -29,6 +30,21 @@ pub(super) struct Flip {
     pub(super) token: u64,
     pub(super) at: i64,
     computed_at: i64,
+    seconds: i64,
+    ends_at: Option<i64>,
+    paused_ms: Option<i64>,
+    paused: bool,
+}
+
+impl Flip {
+    /// Whether this flip was computed from the timer's own numbers, so a
+    /// label or message change alone leaves it reusable.
+    fn matches(self, timer: &Timer) -> bool {
+        self.seconds == timer.seconds
+            && self.ends_at == timer.ends_at
+            && self.paused_ms == timer.paused_ms
+            && self.paused == timer.paused
+    }
 }
 
 impl Memo {
@@ -57,13 +73,13 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
         .follow(ctx)
     };
     if state_changed {
-        widget.memo.flips.clear();
         widget.memo.valid_until = None;
     }
+    let setting = ctx.host.get("setting");
     let forced = ctx.event != "render"
         || ctx.render_source() == "load"
-        || host_not_ready(ctx);
-    let display_changed = sync_display_inputs(widget, ctx);
+        || host_not_ready(setting);
+    let display_changed = sync_display_inputs(widget, ctx, setting);
     if forced || state_changed || display_changed {
         widget.memo.valid = false;
     }
@@ -76,11 +92,13 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
         return true;
     }
 
+    let config = widget.config.take().unwrap_or_else(|| Config::read(ctx));
     let pass = TokenPass {
         now,
-        show_ring: ctx.config_bool("show_progress", true) && !widget.fallback,
-        use_urgency: ctx.config_bool("use_urgency_colors", true),
+        show_ring: config.show_progress && !widget.fallback,
+        use_urgency: config.colors.use_urgency,
     };
+    widget.config = Some(config);
     record_tokens(&mut widget.memo, &pass);
     widget.memo.last_now = Some(now);
 
@@ -94,22 +112,32 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     false
 }
 
-/// A host that has not loaded its settings yet answers every setting with nothing.
-/// A missing shell font family marks that half-built shell, so force a redraw.
-fn host_not_ready(ctx: &Context) -> bool {
-    ctx.setting("shell.font_family").is_none()
+/// A host that has not loaded its settings yet answers every setting with
+/// nothing, and the widget would take the default colors and font from that
+/// half-built shell. A missing shell font family is the cheapest sign of it, so
+/// a pass that sees one is a forced redraw, and the first pass with real
+/// settings still lands.
+fn host_not_ready(setting: Option<&Value>) -> bool {
+    setting
+        .and_then(|host| host.get("shell.font_family"))
+        .is_none()
 }
 
-fn sync_display_inputs(widget: &mut Widget, ctx: &Context) -> bool {
-    let memo = &mut widget.memo;
-
-    let config_changed = memo.config.as_ref() != Some(&ctx.config);
+/// Follows the widget's own settings and the host data its picture depends on,
+/// and says whether any of them changed since the last render.
+fn sync_display_inputs(
+    widget: &mut Widget,
+    ctx: &Context,
+    setting: Option<&Value>,
+) -> bool {
+    let config_changed = widget.memo.config.as_ref() != Some(&ctx.config);
     if config_changed {
-        memo.config = Some(ctx.config.clone());
+        widget.memo.config = Some(ctx.config.clone());
+        widget.config = Some(Config::read(ctx));
     }
+    let memo = &mut widget.memo;
     let colors = ctx.host.get("colors");
     let bar = ctx.host.get("bar");
-    let setting = ctx.host.get("setting");
     let host_changed = memo.colors.as_ref() != colors
         || memo.bar.as_ref() != bar
         || memo.setting.as_ref() != setting;
@@ -144,17 +172,19 @@ fn record_tokens(memo: &mut Memo, pass: &TokenPass) {
     tokens.push(u64::from(memo.timers.iter().any(|timer| !timer.paused)));
 }
 
+/// Brings every flip inside its window: a flip computed for an earlier clock
+/// is reused while the clock stays inside it and the timer's own numbers did
+/// not move, and recomputed once the clock reaches its flip time, jumps back
+/// before it was computed, or a number it was computed from changed.
 fn refresh_flips(memo: &mut Memo, now: i64) {
     if memo.flips.len() != memo.timers.len() {
-        memo.flips = memo
-            .timers
-            .iter()
-            .map(|timer| compute_flip(timer, now))
-            .collect();
+        memo.flips.clear();
+        memo.flips
+            .extend(memo.timers.iter().map(|timer| compute_flip(timer, now)));
         return;
     }
     for (timer, flip) in memo.timers.iter().zip(memo.flips.iter_mut()) {
-        if now < flip.computed_at || now >= flip.at {
+        if !flip.matches(timer) || now < flip.computed_at || now >= flip.at {
             *flip = compute_flip(timer, now);
         }
     }
@@ -176,6 +206,10 @@ fn compute_flip(timer: &Timer, now: i64) -> Flip {
         token,
         at,
         computed_at: now,
+        seconds: timer.seconds,
+        ends_at: timer.ends_at,
+        paused_ms: timer.paused_ms,
+        paused: timer.paused,
     }
 }
 

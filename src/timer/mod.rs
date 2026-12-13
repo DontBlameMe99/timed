@@ -92,11 +92,11 @@ impl Timer {
     }
 
     #[must_use]
-    pub fn ends_at_text(&self, ctx: &Context, clock: &Clock) -> String {
+    pub fn ends_at_text(&self, ctx: &Context, clock: &Clock<'_>) -> String {
         let format = if self.remaining_seconds(clock.now) >= DAY {
-            clock.date.as_str()
+            &*clock.date
         } else {
-            clock.time.as_str()
+            &*clock.time
         };
         self.ends_at.map_or_else(String::new, |end| {
             format_time(ctx, format, end.div_euclid(1_000))
@@ -130,15 +130,29 @@ impl Timer {
         remaining: i64,
         steps: u16,
     ) -> Option<i64> {
-        let step = i64::from(self.fraction_step_ms(remaining, steps));
-        if step == 0 {
+        let step = self.fraction_step_ms(remaining, steps);
+        self.next_fraction_step_from(step, remaining, steps)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the step already rounded, the remaining time, and the step count"
+    )]
+    pub(crate) fn next_fraction_step_from(
+        &self,
+        step: u16,
+        remaining: i64,
+        steps: u16,
+    ) -> Option<i64> {
+        let step_value = i64::from(step);
+        if step_value == 0 {
             return None;
         }
         let total = self.seconds.saturating_mul(1_000);
         let total_steps = i64::from(steps);
         let boundary = quotient(
             total
-                .saturating_mul(step.saturating_mul(2).saturating_sub(1))
+                .saturating_mul(step_value.saturating_mul(2).saturating_sub(1))
                 .saturating_sub(1),
             total_steps.saturating_mul(2),
         );
@@ -164,7 +178,7 @@ pub(crate) fn message_or_label(
     timer
         .message
         .clone()
-        .unwrap_or_else(|| tr(ctx, key, &[("duration", timer.label.clone())]))
+        .unwrap_or_else(|| tr(ctx, key, &[("duration", &timer.label)]))
 }
 
 #[must_use]
@@ -237,62 +251,47 @@ struct Fields<'a> {
 
 fn fields_of(value: &Value) -> Option<Fields<'_>> {
     let object = value.as_object()?;
-    Some(Fields {
-        id: object.get("id")?.as_str()?,
-        seconds: int_field(object, "seconds").ok()?.unwrap_or_default(),
-        label: text_field(object, "label").ok()?.unwrap_or_default(),
-        message: option_text_field(object, "message").ok()?,
-        paused: bool_field(object, "paused").ok()?.unwrap_or_default(),
-        ends_at: option_int_field(object, "endsAt").ok()?,
-        paused_ms: option_int_field(object, "remainingMs").ok()?,
-    })
-}
-
-fn int_field(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<i64>, ()> {
-    object
-        .get(key)
-        .map_or(Ok(None), |value| value.as_i64().map(Some).ok_or(()))
-}
-
-fn option_int_field(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<i64>, ()> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value.as_i64().map(Some).ok_or(()),
+    let mut id: Option<&str> = None;
+    let mut fields = Fields {
+        id: "",
+        seconds: 0,
+        label: "",
+        message: None,
+        paused: false,
+        ends_at: None,
+        paused_ms: None,
+    };
+    for (key, entry) in object {
+        match key.as_str() {
+            "id" => id = entry.as_str(),
+            "seconds" => fields.seconds = entry.as_i64()?,
+            "label" => fields.label = entry.as_str()?,
+            "message" => {
+                fields.message = match entry.as_str() {
+                    Some(text) => Some(text),
+                    None if entry.is_null() => None,
+                    None => return None,
+                };
+            }
+            "paused" => fields.paused = entry.as_bool()?,
+            "endsAt" => {
+                fields.ends_at = match entry.as_i64() {
+                    Some(value) => Some(value),
+                    None if entry.is_null() => None,
+                    None => return None,
+                };
+            }
+            "remainingMs" => {
+                fields.paused_ms = match entry.as_i64() {
+                    Some(value) => Some(value),
+                    None if entry.is_null() => None,
+                    None => return None,
+                };
+            }
+            _ => {}
+        }
     }
-}
-
-fn text_field<'a>(
-    object: &'a serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<&'a str>, ()> {
-    object
-        .get(key)
-        .map_or(Ok(None), |value| value.as_str().map(Some).ok_or(()))
-}
-
-fn option_text_field<'a>(
-    object: &'a serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<&'a str>, ()> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value.as_str().map(Some).ok_or(()),
-    }
-}
-
-fn bool_field(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<bool>, ()> {
-    object
-        .get(key)
-        .map_or(Ok(None), |value| value.as_bool().map(Some).ok_or(()))
+    Some(Fields { id: id?, ..fields })
 }
 
 fn assign_text(slot: &mut String, value: &str) {

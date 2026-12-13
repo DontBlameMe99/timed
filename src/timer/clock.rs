@@ -1,3 +1,6 @@
+//! The render clock and the cache of formatted timer end times.
+
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use noctalia_rs::Context;
@@ -34,25 +37,26 @@ pub fn format_time(ctx: &Context, format: &str, seconds: i64) -> String {
 }
 
 #[derive(Clone, Debug, Default, Hash)]
-pub struct Clock {
+pub struct Clock<'a> {
     pub now: i64,
-    pub time: String,
-    pub date: String,
+    pub time: Cow<'a, str>,
+    pub date: Cow<'a, str>,
 }
 
-impl Clock {
+impl<'a> Clock<'a> {
     #[must_use]
-    pub fn read(ctx: &Context) -> Self {
-        let setting = |key: &str| {
-            ctx.setting(key)
+    pub fn read(ctx: &'a Context) -> Self {
+        let setting = ctx.host.get("setting");
+        let format = |key: &str| {
+            setting
+                .and_then(|host| host.get(key))
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
+                .map_or(Cow::Borrowed(""), Cow::Borrowed)
         };
         Self {
             now: ctx.now_ms,
-            time: setting("shell.time_format"),
-            date: setting("shell.date_format"),
+            time: format("shell.time_format"),
+            date: format("shell.date_format"),
         }
     }
 }

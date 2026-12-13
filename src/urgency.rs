@@ -1,9 +1,7 @@
 use noctalia_rs::{Context, Op};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
 
 use crate::math::quotient;
-use crate::sync::lock;
 use crate::timer::{COLORS_KEY, Timer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -185,27 +183,6 @@ impl Published {
         self.colors = Some(colors.clone());
         Some(Op::state(COLORS_KEY, colors.value()))
     }
-}
-
-static MIRROR: Mutex<Option<Arc<Colors>>> = Mutex::new(None);
-
-#[must_use]
-pub(crate) fn panel_colors(ctx: &Context) -> (Arc<Colors>, Vec<Op>) {
-    let mut mirror = lock(&MIRROR);
-    let mut ops = Vec::new();
-    if mirror.is_none() {
-        let value = ctx.host.get("timed_colors");
-        *mirror = Some(Arc::new(Colors::from_value(value)));
-        ops.push(Op::state_watch(COLORS_KEY, "colors"));
-    }
-    let colors = mirror
-        .clone()
-        .unwrap_or_else(|| Arc::new(Colors::defaults()));
-    (colors, ops)
-}
-
-pub(crate) fn store_colors(value: Option<&Value>) {
-    *lock(&MIRROR) = Some(Arc::new(Colors::from_value(value)));
 }
 
 #[cfg(test)]

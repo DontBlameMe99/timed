@@ -72,15 +72,17 @@ fn act(
             }
             changed
         }
-        "pause" | "resume" => {
+        "pause" => {
             let Some(one) = id else {
                 return false;
             };
-            if action == "pause" {
-                pause_by_id(ctx, service, one)
-            } else {
-                resume_by_id(ctx, service, one)
-            }
+            pause_by_id(ctx, service, one)
+        }
+        "resume" => {
+            let Some(one) = id else {
+                return false;
+            };
+            resume_by_id(ctx, service, one)
         }
         "stop-all" => {
             let had = !service.timers.is_empty();

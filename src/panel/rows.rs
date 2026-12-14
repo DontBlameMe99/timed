@@ -321,13 +321,13 @@ fn title_column(title: String, subtitle: String) -> ui::UiNode {
 }
 
 fn timer_buttons(timer: &Timer, tips: &Tips) -> Vec<ui::UiNode> {
-    let (glyph, tip) = if timer.paused {
-        ("player-play", &tips.resume)
+    let (glyph, tip, verb) = if timer.paused {
+        ("player-play", &tips.resume, "resume")
     } else {
-        ("player-pause", &tips.pause)
+        ("player-pause", &tips.pause, "pause")
     };
     vec![
-        action_button(glyph, tip.clone(), &format!("toggle:{}", timer.id)),
+        action_button(glyph, tip.clone(), &format!("{verb}:{}", timer.id)),
         action_button(
             "player-stop",
             tips.stop.clone(),

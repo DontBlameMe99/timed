@@ -66,8 +66,15 @@ fn input_row(ctx: &Context, panel: &Panel) -> ui::UiNode {
 pub(super) fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
     let name = ctx.payload_str("name").unwrap_or_default();
 
-    if let Some(id) = name.strip_prefix("toggle:") {
-        return timer::toggle_id(ctx, id).into_iter().collect();
+    // The button encodes pause or resume, not a toggle: the glyph promised
+    // that verb at render time, and the service ignores a verb whose
+    // required state no longer holds. A toggle would re-read the state at
+    // click time and could send the opposite verb.
+    if let Some(id) = name.strip_prefix("pause:") {
+        return vec![timer::send(ctx, json!({ "action": "pause", "id": id }))];
+    }
+    if let Some(id) = name.strip_prefix("resume:") {
+        return vec![timer::send(ctx, json!({ "action": "resume", "id": id }))];
     }
     if let Some(id) = name.strip_prefix("stop:") {
         return vec![timer::send(ctx, json!({ "action": "stop", "id": id }))];
@@ -164,5 +171,40 @@ mod tests {
                 .expect("op")
                 .contains("timed.command")
         }));
+    }
+
+    /// The row button encodes the verb its glyph promised. A timer paused
+    /// by another entry after render must not turn a pause click into a
+    /// resume when the click lands.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the test loops over both row verbs"
+    )]
+    fn row_buttons_send_the_encoded_verb() {
+        for (name, paused) in [("pause:one", true), ("resume:one", false)] {
+            let timer = if paused {
+                json!({ "id": "one", "seconds": 60, "label": "1m",
+                    "paused": true, "remainingMs": 30_000 })
+            } else {
+                json!({ "id": "one", "seconds": 60, "label": "1m",
+                    "paused": false, "endsAt": 60_000 })
+            };
+            let mut ctx = test_context::context(
+                "action",
+                json!({}),
+                json!({ "timers": [timer] }),
+                json!({}),
+            );
+            ctx.payload = json!({ "name": name });
+            let mut panel = Panel::new();
+            panel.open = true;
+            let ops = action(&ctx, &mut panel);
+            assert_eq!(ops.len(), 1, "{name}");
+            let value = serde_json::to_value(&ops[0]).expect("op");
+            let verb = name.split(':').next().expect("verb");
+            assert_eq!(value["value"]["action"], json!(verb), "{name}");
+            assert_eq!(value["value"]["id"], json!("one"), "{name}");
+        }
     }
 }

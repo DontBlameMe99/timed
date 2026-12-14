@@ -31,6 +31,7 @@ struct Widget {
     ring: Option<Picture>,
     image_set: bool,
     fallback: bool,
+    ring_failed: bool,
     tooltip: Option<String>,
     empty_tooltip: Option<String>,
     tooltip_cache: Vec<label::TooltipEntry>,

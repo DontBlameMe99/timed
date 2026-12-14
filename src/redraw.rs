@@ -61,6 +61,11 @@ impl PublishedCache<'_> {
                 .then(|| ctx.state.get("timers").cloned())
                 .flatten();
             timer::list_into(ctx, self.timers);
+        } else if self.revision.is_none() && revision.is_some() {
+            // A revision appearing over the same list adopts without a
+            // redraw, so later passes stop comparing the kept list.
+            *self.revision = revision;
+            *self.state = None;
         }
         changed
     }
@@ -109,5 +114,52 @@ mod tests {
             .follow(&ctx);
             assert_eq!(changed, expected);
         }
+    }
+
+    /// A revision appearing over the same list is adopted without counting
+    /// as a change, and the kept list is dropped from then on.
+    #[test]
+    fn published_follow_adopts_an_appearing_revision() {
+        let listed = json!({ "timers": [{
+            "id": "one",
+            "seconds": 60,
+            "label": "1m",
+            "paused": false,
+            "endsAt": 60_000,
+        }] });
+        let mut revision: Option<i64> = None;
+        let mut state: Option<Value> = None;
+        let mut timers: Vec<Timer> = Vec::new();
+        let ctx = test_context::context(
+            "render",
+            json!({}),
+            listed.clone(),
+            json!({}),
+        );
+        assert!(
+            PublishedCache {
+                revision: &mut revision,
+                state: &mut state,
+                timers: &mut timers,
+            }
+            .follow(&ctx)
+        );
+        assert!(state.is_some());
+        let ctx = test_context::context(
+            "render",
+            json!({}),
+            listed,
+            json!({ "timed_state_version": 1 }),
+        );
+        assert!(
+            !PublishedCache {
+                revision: &mut revision,
+                state: &mut state,
+                timers: &mut timers,
+            }
+            .follow(&ctx)
+        );
+        assert_eq!(revision, Some(1));
+        assert!(state.is_none());
     }
 }

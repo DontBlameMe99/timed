@@ -416,4 +416,46 @@ mod tests {
             })
             .expect("start row round trip property");
     }
+
+    /// Fifty maximal messages, all quotes so JSON escaping doubles every
+    /// byte, must keep the serialized launcher rows under the shell's
+    /// 64 KiB bridge line.
+    #[test]
+    fn maximal_messages_fit_the_launcher_bridge_line() {
+        let now: i64 = 1_800_000_000_000;
+        let message = "\"".repeat(timer::MAX_MESSAGE_BYTES);
+        let timers: Vec<Value> = (0..timer::MAX_TIMERS)
+            .map(|index| {
+                json!({
+                    "id": index.to_string(),
+                    "seconds": 600,
+                    "label": "10m",
+                    "message": message,
+                    "paused": false,
+                    "endsAt": now + 600_000,
+                })
+            })
+            .collect();
+        let host = json!({
+            "now_ms": now,
+            "setting": {
+                "shell.time_format": "%H:%M",
+                "shell.date_format": "%Y-%m-%d",
+            },
+        });
+        let ctx = test_context::context(
+            "query",
+            json!({}),
+            json!({ "timers": timers }),
+            host,
+        );
+        let mut launcher = Launcher::new();
+        let listed = rows(&ctx, "stop", &mut launcher);
+        let encoded = serde_json::to_string(&listed).expect("rows");
+        assert!(
+            encoded.len() < 64 * 1024,
+            "launcher rows are {} bytes",
+            encoded.len()
+        );
+    }
 }

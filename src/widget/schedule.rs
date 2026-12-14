@@ -64,6 +64,7 @@ fn nearest_delay(
         }
         if config.show_progress
             && !fallback
+            && !nearest.paused
             && let Some(next) =
                 nearest.next_fraction_step_ms(remaining, RING_STEPS)
         {

@@ -1,4 +1,5 @@
 use super::{DAY, HOUR, MAX_SECONDS, MINUTE, YEAR};
+use crate::timer::bounded_message;
 
 const UNITS: [(char, i64); 5] = [
     ('y', YEAR),
@@ -71,7 +72,9 @@ pub fn split(text: &str) -> Option<(i64, Option<String>)> {
         .unwrap_or(input.len());
     let seconds = parse(&input[..end])?;
     let rest = input[end..].trim();
-    let message = (!rest.is_empty()).then(|| rest.to_owned());
+    let message = (!rest.is_empty())
+        .then(|| bounded_message(rest.to_owned()))
+        .flatten();
     Some((seconds, message))
 }
 
@@ -141,6 +144,12 @@ fn read_fraction(bytes: &[u8], index: &mut usize) -> Option<(i128, i128)> {
             break;
         };
         seen = true;
+        // Past eighteen decimals the exact tail no longer fits the
+        // scale, and dropping a nonzero tail can round the total the
+        // wrong way. Zero digits keep the value exact, so they pass.
+        if factor == 1 && digit != 0 {
+            return None;
+        }
         if factor > 1 {
             fraction = fraction.checked_mul(10)?.checked_add(digit)?;
             factor = factor.checked_div(10)?;
@@ -173,6 +182,11 @@ mod tests {
         assert_eq!(parse(".5h"), Some(1_800));
         assert_eq!(parse("0.0000000159y"), Some(1));
         assert_eq!(parse("0.0000000158y"), None);
+        // A nonzero digit past the eighteenth decimal cannot round
+        // exactly at this scale, so the input refuses instead of
+        // rounding the wrong way. Trailing zeros stay exact.
+        assert_eq!(parse("0.0000001109842719432y"), None);
+        assert_eq!(parse(&format!("1.5{}s", "0".repeat(18))), Some(2));
 
         for input in [
             "1.h", "1,h", ".", ",", "1..5h", "1,,5h", "1.5.5h", "1,5,5h", "",
@@ -195,5 +209,16 @@ mod tests {
             split("1.5 walk the dog"),
             Some((90, Some("walk the dog".to_owned())))
         );
+        // A message past the cap is cut at a character boundary, so the
+        // timer still starts and no bridge line can outgrow the limit.
+        let (_, message) =
+            split(&format!("5m {}", "x".repeat(600))).expect("split");
+        assert_eq!(message.expect("message").len(), 100);
+        // Control characters never survive: each escaped to six JSON
+        // bytes on the bridge line, past the cap's budget.
+        let (_, message) = split("5m a\u{1}b\tc").expect("split");
+        assert_eq!(message.expect("message"), "abc");
+        let (_, message) = split("5m \u{1}\u{2}").expect("split");
+        assert_eq!(message, None);
     }
 }

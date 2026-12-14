@@ -168,28 +168,37 @@ mod tests {
             YEAR,
             MAX_SECONDS,
         ] {
-            let mut remaining = seconds.saturating_mul(1_000);
-            while let Some(delay) = next_detailed_change_ms(remaining) {
-                assert!(delay > 0 && delay <= remaining, "seconds {seconds}");
-                let boundary = remaining.saturating_sub(delay);
-                assert_ne!(
-                    approx_detailed_token_ms(boundary),
-                    approx_detailed_token_ms(remaining),
-                    "seconds {seconds}"
-                );
-                assert_eq!(
-                    approx_detailed_token_ms(boundary.saturating_add(1)),
-                    approx_detailed_token_ms(remaining),
-                    "seconds {seconds}"
-                );
-                remaining = boundary;
-            }
-            if remaining > 0 {
-                assert_eq!(
-                    approx_detailed_token_ms(0),
-                    approx_detailed_token_ms(remaining),
-                    "missed a visible change for {seconds}s"
-                );
+            // Whole seconds and subsecond remainders both replay: the
+            // boundary math must land exactly between the last millisecond
+            // of the old text and the first of the new one.
+            for offset in [0_i64, 1, 999] {
+                let mut remaining =
+                    seconds.saturating_mul(1_000).saturating_add(offset);
+                while let Some(delay) = next_detailed_change_ms(remaining) {
+                    assert!(
+                        delay > 0 && delay <= remaining,
+                        "seconds {seconds}"
+                    );
+                    let boundary = remaining.saturating_sub(delay);
+                    assert_ne!(
+                        approx_detailed_token_ms(boundary),
+                        approx_detailed_token_ms(remaining),
+                        "seconds {seconds} offset {offset}"
+                    );
+                    assert_eq!(
+                        approx_detailed_token_ms(boundary.saturating_add(1)),
+                        approx_detailed_token_ms(remaining),
+                        "seconds {seconds} offset {offset}"
+                    );
+                    remaining = boundary;
+                }
+                if remaining > 0 {
+                    assert_eq!(
+                        approx_detailed_token_ms(0),
+                        approx_detailed_token_ms(remaining),
+                        "missed a visible change for {seconds}s offset {offset}"
+                    );
+                }
             }
         }
     }

@@ -43,6 +43,7 @@ impl Ring<'_> {
             color(ctx, "outline_variant", TRACK_FALLBACK),
             ctx.setting("shell.font_family")
                 .and_then(Value::as_str)
+                .filter(|font| !font.is_empty())
                 .unwrap_or("sans-serif"),
             step,
             count,

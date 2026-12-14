@@ -28,11 +28,7 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         }
     };
     let parsed = serde_json::from_str::<Value>(&contents).ok();
-    let Some(saved) = parsed
-        .as_ref()
-        .and_then(|value| value.get("timers"))
-        .and_then(Value::as_array)
-    else {
+    let Some(saved) = parsed.as_ref().and_then(timers_array) else {
         backup_corrupt(ctx, ops);
         return;
     };
@@ -82,12 +78,15 @@ fn backup_if_corrupt(ctx: &Context, ops: &mut Vec<Op>) -> bool {
     !corrupt || backup_corrupt(ctx, ops)
 }
 
+fn timers_array(value: &Value) -> Option<&Vec<Value>> {
+    value.get("timers").and_then(Value::as_array)
+}
+
 fn has_timers_array(contents: &str) -> bool {
     serde_json::from_str::<Value>(contents)
         .ok()
         .as_ref()
-        .and_then(|value| value.get("timers"))
-        .and_then(Value::as_array)
+        .and_then(timers_array)
         .is_some()
 }
 

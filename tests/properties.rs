@@ -3,6 +3,7 @@ use std::process::Command;
 use proptest::prelude::*;
 use proptest::{collection, option};
 use timed::duration::{self, DAY};
+use timed::test_context::timer;
 use timed::timer::{self, Timer};
 use timed::urgency::State;
 
@@ -75,18 +76,6 @@ fn oracle(segments: &[Segment]) -> Option<i64> {
         .filter(|seconds| *seconds >= 1 && *seconds <= MAX_SECONDS)
 }
 
-fn timer(seconds: i64, ends_at: Option<i64>, paused: bool) -> Timer {
-    Timer {
-        id: "one".to_owned(),
-        seconds,
-        label: String::new(),
-        message: None,
-        paused,
-        ends_at,
-        paused_ms: None,
-    }
-}
-
 fn ceil_seconds(milliseconds: i64) -> i64 {
     let value = i128::from(milliseconds.max(0));
     let seconds = value.saturating_add(999).checked_div(1_000).unwrap_or(0);
@@ -131,6 +120,33 @@ proptest! {
         );
     }
 
+    /// The coarse token is the launcher rows' identity for `approx`, the way
+    /// the detailed token is the bar and panel identity for
+    /// `approx_detailed`. Both packed forms stay injective only inside
+    /// `MAX_SECONDS`, which every creation path enforces.
+    #[test]
+    fn approx_tokens_match_their_strings(
+        first in 0..=MAX_SECONDS.saturating_mul(1_000),
+        second in 0..=MAX_SECONDS.saturating_mul(1_000),
+    ) {
+        prop_assert_eq!(
+            duration::approx_token_ms(first) == duration::approx_token_ms(second),
+            duration::approx(ceil_seconds(first))
+                == duration::approx(ceil_seconds(second))
+        );
+    }
+
+    /// `human` is the exact decomposition `parse` reads back: every
+    /// accepted duration survives the round trip the launcher and panel
+    /// labels rely on. Zero is excluded because `parse` refuses it.
+    #[test]
+    fn human_round_trips_through_parse(seconds in 1..=MAX_SECONDS) {
+        prop_assert_eq!(
+            duration::parse(&duration::human(seconds)),
+            Some(seconds)
+        );
+    }
+
     #[test]
     fn remaining_is_never_negative(
         seconds in any::<i64>(),
@@ -148,11 +164,7 @@ proptest! {
         }
         let seconds_left = value.remaining_seconds(now);
         if left <= i64::MAX.saturating_sub(999) {
-            let expected = i128::from(left)
-                .saturating_add(999)
-                .checked_div(1_000)
-                .unwrap_or(0);
-            prop_assert_eq!(i128::from(seconds_left), expected);
+            prop_assert_eq!(seconds_left, ceil_seconds(left));
         }
     }
 

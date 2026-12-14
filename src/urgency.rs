@@ -76,6 +76,11 @@ pub(crate) fn next_threshold_change_ms(
     timer: &Timer,
     remaining: i64,
 ) -> Option<i64> {
+    if timer.paused || timer.seconds <= 0 {
+        // A paused timer holds its color, and a non-positive total is
+        // always urgent, so neither can cross a threshold.
+        return None;
+    }
     let total = timer.seconds.saturating_mul(1_000);
     [State::WARNING_PERCENT, State::URGENT_PERCENT]
         .into_iter()
@@ -169,18 +174,7 @@ fn pick_role(value: Option<&str>, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn timer(seconds: i64, ends_at: i64) -> Timer {
-        Timer {
-            id: "one".to_owned(),
-            seconds,
-            label: "1m".to_owned(),
-            message: None,
-            paused: false,
-            ends_at: Some(ends_at),
-            paused_ms: None,
-        }
-    }
+    use crate::test_context;
 
     #[test]
     fn state_roles_and_colors_fall_back_to_defaults() {
@@ -221,6 +215,34 @@ mod tests {
         };
         assert_eq!(Colors::from_value(Some(&distinct.value())), distinct);
     }
+
+    #[test]
+    fn no_threshold_change_when_paused_or_nonpositive() {
+        let mut paused = test_context::timer(100, Some(100_000), false);
+        paused.paused = true;
+        assert_eq!(next_threshold_change_ms(&paused, 50_000), None);
+        assert_eq!(
+            next_threshold_change_ms(
+                &test_context::timer(0, Some(0), false),
+                5_000
+            ),
+            None
+        );
+        assert_eq!(
+            next_threshold_change_ms(
+                &test_context::timer(-100, Some(0), false),
+                5_000
+            ),
+            None
+        );
+        assert_eq!(
+            next_threshold_change_ms(
+                &test_context::timer(100, Some(100_000), false),
+                100_000
+            ),
+            Some(50_000)
+        );
+    }
     #[test]
     #[expect(
         clippy::excessive_nesting,
@@ -232,7 +254,7 @@ mod tests {
         let strategy = (1_i64..100_000, 0_i64..100_000_000);
         TestRunner::default()
             .run(&strategy, |(seconds, remaining_in)| {
-                let mut value = timer(seconds, 0);
+                let mut value = test_context::timer(seconds, Some(0), false);
                 value.paused = false;
                 let total = seconds.saturating_mul(1_000);
                 let remaining = remaining_in.min(total);

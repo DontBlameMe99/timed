@@ -52,14 +52,14 @@ pub fn empty(event: &str) -> Context {
 }
 
 #[must_use]
-pub fn running_timer() -> Timer {
+pub fn timer(seconds: i64, ends_at: Option<i64>, paused: bool) -> Timer {
     Timer {
         id: "one".to_owned(),
-        seconds: 600,
-        label: "10m".to_owned(),
+        seconds,
+        label: "1m".to_owned(),
         message: None,
-        paused: false,
-        ends_at: Some(601_000),
+        paused,
+        ends_at,
         paused_ms: None,
     }
 }

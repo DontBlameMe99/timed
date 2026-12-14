@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use crate::duration::MAX_SECONDS;
 use crate::file;
-use crate::timer::{FILE_NAME, MAX_TIMERS, STATE_KEY, Timer, sort};
+use crate::timer::{
+    FILE_NAME, MAX_TIMERS, STATE_KEY, Timer, bounded_message, sort,
+};
 
 use super::Service;
 
@@ -120,7 +122,7 @@ fn normalize_at(saved: &Value, now: Option<i64>) -> Option<Timer> {
     let label = saved.get("label")?.as_str()?.to_owned();
     let message = match saved.get("message") {
         None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::String(text)) => bounded_message(text.clone()),
         Some(_) => return None,
     };
     let paused = saved.get("paused").and_then(Value::as_bool) == Some(true);
@@ -146,7 +148,7 @@ fn normalize_at(saved: &Value, now: Option<i64>) -> Option<Timer> {
     Some(timer)
 }
 
-const WRITE_WINDOW: Duration = Duration::from_millis(100);
+pub(super) const WRITE_WINDOW: Duration = Duration::from_millis(100);
 
 pub(super) fn publish(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     ops.push(Op::state(STATE_KEY, timers_value(&service.timers)));

@@ -18,7 +18,7 @@ use crate::timer::{
 };
 
 use self::commands::{handle_command, ipc};
-use self::store::{flush, flush_due, load, publish, trim};
+use self::store::{WRITE_WINDOW, flush, flush_due, load, publish, trim};
 
 const MAX_INTERVAL_MS: i64 = 86_400_000;
 
@@ -120,8 +120,9 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
     if !service.loaded {
         start(ctx, &mut service, &mut ops);
         sync_tick_mirror(&service);
-        return Ok(ops);
     }
+    // Fall through after the first event too: it may be IPC, a command, or
+    // exit rather than load, and dropping it would lose the action.
     flush_due(ctx, &mut service, &mut ops);
     // Expire first, before any branch handles the event: a command can arrive after
     // an end time but before the tick, and must not see a finished timer.
@@ -207,7 +208,7 @@ fn notify_finished(ctx: &Context, timer: &Timer, ops: &mut Vec<Op>) {
 }
 
 fn schedule(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
-    let delay = service
+    let mut delay = service
         .timers
         .iter()
         .find(|timer| !timer.paused)
@@ -217,6 +218,23 @@ fn schedule(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
                 .saturating_add(50)
                 .clamp(100, MAX_INTERVAL_MS)
         });
+    if service.pending
+        && let Some(last) = service.last_write
+    {
+        // Wake when the debounce window closes so the pending write lands
+        // then, instead of waiting for an unrelated event that may be a
+        // day away when no timer is running.
+        // Round the remaining time up, so the wake lands at or after the
+        // window close instead of just before it.
+        let due_in =
+            WRITE_WINDOW.checked_sub(last.elapsed()).map_or(0, |left| {
+                let millis = left
+                    .as_millis()
+                    .saturating_add(u128::from(left.subsec_nanos() > 0));
+                i64::try_from(millis).unwrap_or(i64::MAX)
+            });
+        delay = delay.min(due_in.max(1));
+    }
     if service.interval == Some(delay) {
         return;
     }
@@ -228,4 +246,33 @@ fn commit(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
     sort(&mut service.timers);
     publish(ctx, service, ops);
     schedule(ctx, service, ops);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_context;
+
+    /// A pending write caps the scheduled delay at the debounce window, so
+    /// the host wakes the service in time to flush it.
+    #[test]
+    fn pending_write_caps_the_scheduled_delay_at_the_window() {
+        let ctx = test_context::empty("update");
+        let mut service = Service::new();
+        service.pending = true;
+        service.last_write = Some(Instant::now());
+        let mut ops = Vec::new();
+        schedule(&ctx, &mut service, &mut ops);
+        assert_eq!(ops.len(), 1);
+        let value = serde_json::to_value(&ops[0]).expect("op");
+        let ms = value["ms"].as_i64().expect("interval ms");
+        assert!((1..=100).contains(&ms), "delay {ms}ms escapes the window");
+
+        let mut idle = Service::new();
+        idle.last_write = Some(Instant::now());
+        let mut ops = Vec::new();
+        schedule(&ctx, &mut idle, &mut ops);
+        let value = serde_json::to_value(&ops[0]).expect("op");
+        assert_eq!(value["ms"], serde_json::json!(MAX_INTERVAL_MS));
+    }
 }

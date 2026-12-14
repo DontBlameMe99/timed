@@ -6,7 +6,6 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::ops::Range;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -199,19 +198,17 @@ fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
 /// closed.
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
-    for (marker, replacement) in [
-        ("local COLOR_ROLES = {", USED_COLORS),
-        ("local SETTING_PATHS = {", USED_SETTINGS),
-    ] {
-        replace_table(&mut bridge, marker, replacement)?;
-    }
-    // Encode the response directly: no byte-copy step, and the value is
-    // already a JSON string.
+    replace_block(&mut bridge, "local COLOR_ROLES = {", "\n}\n", USED_COLORS)?;
+    replace_block(
+        &mut bridge,
+        "local SETTING_PATHS = {",
+        "\n}\n",
+        USED_SETTINGS,
+    )?;
     bridge = bridge.replace(
         "noctalia.json.encode(encodeBytes(response))",
         "noctalia.json.encode(response)",
     );
-    // Drop the fixed-snapshot bookkeeping the helper no longer sends.
     bridge = bridge
         .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
         .replace("    -- A fresh helper has no cached fixed snapshot.\n", "")
@@ -220,17 +217,20 @@ fn prune_bridge(source: &str) -> io::Result<String> {
             "",
         )
         .replace("    fixed_sent = false\n", "");
-    // Assertive function swaps, in dependency order: the merge helpers
-    // go before the snapshot and spool writer that replace the code
-    // around them.
-    for (marker, replacement) in [
-        ("local function sameValue", ""),
-        ("local function mergeHost", ""),
-        ("local function snapshot()", SNAPSHOT),
-        ("local function writeRequest(request)", SPOOL),
-    ] {
-        replace_function(&mut bridge, marker, replacement)?;
-    }
+    replace_block(&mut bridge, "local function sameValue", "\nend\n", "")?;
+    replace_block(&mut bridge, "local function mergeHost", "\nend\n", "")?;
+    replace_block(
+        &mut bridge,
+        "local function snapshot()",
+        "\nend\n",
+        SNAPSHOT,
+    )?;
+    replace_block(
+        &mut bridge,
+        "local function writeRequest(request)",
+        "\nend\n",
+        SPOOL,
+    )?;
     drop_timer_scheduler(&mut bridge)?;
     rewrite_setup(&mut bridge)?;
     declare_state_texts(&mut bridge)?;
@@ -268,7 +268,7 @@ fn drop_timer_scheduler(bridge: &mut String) -> io::Result<()> {
             "local function timer_base(ms)\n  timer_base_ms = ms\n  apply_tick(ms)\nend",
         ),
     ] {
-        replace_function(bridge, marker, replacement)?;
+        replace_block(bridge, marker, "\nend\n", replacement)?;
     }
     *bridge = bridge
         .replace(
@@ -315,34 +315,44 @@ fn drop_timer_scheduler(bridge: &mut String) -> io::Result<()> {
     Ok(())
 }
 
-fn span(
-    source: &str,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the string, both markers, and the replacement"
+)]
+fn replace_block(
+    source: &mut String,
     start_marker: &str,
     end_marker: &str,
-) -> Option<Range<usize>> {
-    let start = source.find(start_marker)?;
-    let offset = source[start..].find(end_marker)?;
+    replacement: &str,
+) -> io::Result<()> {
+    let Some(start) = source.find(start_marker) else {
+        return Err(io::Error::other(format!("cannot find {start_marker}")));
+    };
+    let Some(offset) = source[start..].find(end_marker) else {
+        return Err(io::Error::other(format!(
+            "cannot find the end of {start_marker}"
+        )));
+    };
     let end = start
         .saturating_add(offset)
         .saturating_add(end_marker.len().saturating_sub(1));
-    Some(start..end)
-}
-
-fn replace_table(
-    bridge: &mut String,
-    marker: &str,
-    replacement: &str,
-) -> io::Result<()> {
-    let Some(range) = span(bridge, marker, "\n}\n") else {
-        return Err(io::Error::other(format!("cannot find {marker}")));
-    };
-    bridge.replace_range(range, replacement);
+    source.replace_range(start..end, replacement);
     Ok(())
 }
-
-/// Teaches `M.setup` to pick the snapshot paths per entry, and drops the
-/// fixed snapshot it used to merge into `M.host`.
 fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
+    // Both anchors must be present. Without the second, the entry snapshot
+    // installs but `startStream()` never runs and events queue forever, and
+    // a check on the merged text alone cannot tell that apart from success
+    // when the merge line itself was renamed away.
+    if !bridge.contains("  M.entry = entry\n")
+        || !bridge.contains(
+            "  local host, fixed = snapshot()\n  M.host = mergeHost(fixed, host)\n  startStream()",
+        )
+    {
+        return Err(io::Error::other(
+            "cannot install the entry snapshot in M.setup",
+        ));
+    }
     *bridge = bridge.replace(
         "  M.entry = entry\n",
         &format!("  M.entry = entry\n{ENTRY_SNAPSHOT}\n"),
@@ -353,6 +363,7 @@ fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
     );
     if bridge.contains(ENTRY_SNAPSHOT)
         && !bridge.contains("M.host = mergeHost(fixed, host)")
+        && bridge.contains("  startStream()")
     {
         Ok(())
     } else {
@@ -368,7 +379,9 @@ fn declare_state_texts(bridge: &mut String) -> io::Result<()> {
         "M.state = {}\nlocal CONFIG_JSON = \"{}\"\nlocal STATE_JSON = \"{}\"\nlocal STATE_VERSION = 0\n",
         1,
     );
-    if bridge.contains("local CONFIG_JSON =") {
+    if bridge.contains(
+        "local CONFIG_JSON = \"{}\"\nlocal STATE_JSON = \"{}\"\nlocal STATE_VERSION = 0\n",
+    ) {
         Ok(())
     } else {
         Err(io::Error::other("cannot declare the cached state texts"))
@@ -376,6 +389,13 @@ fn declare_state_texts(bridge: &mut String) -> io::Result<()> {
 }
 
 fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
+    // Both refresh anchors must be present. Counting version bumps alone
+    // cannot tell one anchor firing twice from both sites refreshing.
+    if !bridge.contains("  M.state = noctalia.state.get(STATE_KEY) or {}\n")
+        || !bridge.contains("    M.state = value or {}\n")
+    {
+        return Err(io::Error::other("cannot refresh the cached state texts"));
+    }
     *bridge = bridge.replace(
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n",
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n  STATE_VERSION += 1\n  CONFIG_JSON = noctalia.json.encode(M.config) or \"{}\"\n  STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
@@ -384,28 +404,13 @@ fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
         "    M.state = value or {}\n",
         "    M.state = value or {}\n    STATE_VERSION += 1\n    STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
     );
-    if bridge.matches("STATE_VERSION += 1").count() >= 2 {
+    if bridge.matches("CONFIG_JSON = noctalia.json.encode").count() == 1
+        && bridge.matches("STATE_JSON = noctalia.json.encode").count() == 2
+    {
         Ok(())
     } else {
         Err(io::Error::other("cannot refresh the cached state texts"))
     }
-}
-
-fn replace_function(
-    source: &mut String,
-    start_marker: &str,
-    replacement: &str,
-) -> io::Result<()> {
-    if !source.contains(start_marker) {
-        return Err(io::Error::other(format!("cannot find {start_marker}")));
-    }
-    let Some(range) = span(source, start_marker, "\nend\n") else {
-        return Err(io::Error::other(format!(
-            "cannot find the end of {start_marker}"
-        )));
-    };
-    source.replace_range(range, replacement);
-    Ok(())
 }
 
 fn prune_panel(source: &str) -> io::Result<String> {
@@ -422,6 +427,18 @@ fn prune_panel(source: &str) -> io::Result<String> {
             "function onClose() bridge.call(\"close\") end",
             "function onClose()\n  panel.setWantsSecondTicks(false)\n  bridge.call(\"close\")\nend",
         );
+    // The tick installs are this plugin's behavior, not cleanup, so a
+    // renamed one-liner upstream must fail here instead of shipping a
+    // panel that never ticks.
+    if !fixed.contains(
+        "function onOpen(context)\n  panel.setWantsSecondTicks(true)\n  bridge.call(\"open\", { context = context })\nend",
+    ) || !fixed.contains(
+        "function onClose()\n  panel.setWantsSecondTicks(false)\n  bridge.call(\"close\")\nend",
+    ) {
+        return Err(io::Error::other(
+            "cannot install panel second ticks on open and close",
+        ));
+    }
     if fixed.contains("panel.setWantsSecondTicks(true)")
         && fixed
             .contains("panel.setWantsSecondTicks(true)\nbridge.call(\"render\"")
@@ -436,6 +453,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replace_block_keeps_the_end_markers_last_character() {
+        let mut source = "keep\nend\nrest".to_owned();
+        replace_block(&mut source, "keep", "\nend\n", "swapped")
+            .expect("block");
+        assert_eq!(source, "swapped\nrest");
+        assert!(replace_block(&mut source, "missing", "\nend\n", "").is_err());
+    }
+
+    #[test]
     fn prune_panel_ticks_only_while_open() {
         let source = "function onOpen(context) bridge.call(\"open\", { context = context }) end\nfunction onClose() bridge.call(\"close\") end\npanel.setWantsSecondTicks(true)\nbridge.call(\"render\", { source = \"load\" })\n";
         let pruned = prune_panel(source).expect("pruned");
@@ -448,5 +474,21 @@ mod tests {
         assert!(
             !pruned.contains("panel.setWantsSecondTicks(true)\nbridge.call")
         );
+    }
+
+    #[test]
+    fn prune_steps_error_when_their_anchor_is_gone() {
+        // A renamed merge line must not pass as a successful install with
+        // `startStream()` missing from setup.
+        let mut bridge =
+            "  M.entry = entry\n  M.host = mergeHost(fixed, host)\n".to_owned();
+        assert!(rewrite_setup(&mut bridge).is_err());
+        // One refresh anchor firing cannot stand in for both sites.
+        let mut bridge =
+            "  M.state = noctalia.state.get(STATE_KEY) or {}\n".to_owned();
+        assert!(refresh_state_texts(&mut bridge).is_err());
+        // A renamed onOpen one-liner must not ship a panel that never ticks.
+        let source = "function onOpenRenamed(context) bridge.call(\"open\", { context = context }) end\nfunction onClose() bridge.call(\"close\") end\n";
+        assert!(prune_panel(source).is_err());
     }
 }

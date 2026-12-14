@@ -1,17 +1,17 @@
 mod clock;
 mod commands;
 
+use crate::duration::DAY;
+use crate::i18n::tr;
+use crate::math::quotient;
 use noctalia_rs::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::duration::DAY;
-use crate::i18n::tr;
-use crate::math::quotient;
-use crate::urgency;
-
 pub use self::clock::{Clock, format_time};
-pub(crate) use self::commands::{saved_last_commands, seed_sequence};
+pub(crate) use self::commands::{
+    MAX_FUTURE_MS, saved_last_commands, seed_sequence,
+};
 pub use self::commands::{send, start_command, stop_all_command, toggle_id};
 
 // `emit` checks COMMAND_KEY, LAST_COMMAND_KEY, and COLORS_KEY against their literals in
@@ -25,7 +25,29 @@ pub const COLORS_KEY: &str = "timed.colors";
 
 /// The shell drops any bridge line over 64 KiB, and the panel tree is the biggest line
 /// written, at about a kilobyte per row, so 50 rows with ordinary text fit.
+/// Messages are capped at [`MAX_MESSAGE_BYTES`] so maximal rows fit too.
 pub const MAX_TIMERS: usize = 50;
+
+/// The longest timer message kept, in bytes, cut at a character boundary.
+/// Sized so fifty maximally escaped messages plus row overhead stay under
+/// the 64 KiB bridge line. Control characters are stripped before the cap,
+/// since they escape to six JSON bytes each and would break that budget.
+pub(crate) const MAX_MESSAGE_BYTES: usize = 100;
+
+/// A message with control characters stripped, cut to [`MAX_MESSAGE_BYTES`]
+/// at a character boundary. Empty after stripping means no message at all,
+/// so titles fall back to the duration label instead of showing blank.
+pub(crate) fn bounded_message(mut text: String) -> Option<String> {
+    text.retain(|character| !character.is_control());
+    if text.len() > MAX_MESSAGE_BYTES {
+        let mut end = MAX_MESSAGE_BYTES;
+        while !text.is_char_boundary(end) {
+            end = end.saturating_sub(1);
+        }
+        text.truncate(end);
+    }
+    (!text.is_empty()).then_some(text)
+}
 
 pub const FILE_NAME: &str = "timers.json";
 
@@ -144,11 +166,14 @@ impl Timer {
         remaining: i64,
         steps: u16,
     ) -> Option<i64> {
+        let total = self.seconds.saturating_mul(1_000);
+        if total <= 0 {
+            return None;
+        }
         let step_value = i64::from(step);
         if step_value == 0 {
             return None;
         }
-        let total = self.seconds.saturating_mul(1_000);
         let total_steps = i64::from(steps);
         let boundary = quotient(
             total
@@ -157,31 +182,6 @@ impl Timer {
             total_steps.saturating_mul(2),
         );
         (boundary < remaining).then_some(remaining.saturating_sub(boundary))
-    }
-    /// Milliseconds until the drawn progress step or the urgency color
-    /// next changes, whichever comes first. `steps` is the quantization
-    /// the caller draws with, or `None` when it draws no progress step.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the timer, its remaining time, the drawn quantization, and the urgency setting"
-    )]
-    #[must_use]
-    pub(crate) fn next_step_ms(
-        &self,
-        remaining: i64,
-        steps: Option<u16>,
-        use_urgency: bool,
-    ) -> Option<i64> {
-        let step = steps
-            .and_then(|count| self.next_fraction_step_ms(remaining, count));
-        let urgent = use_urgency
-            .then(|| urgency::next_threshold_change_ms(self, remaining))
-            .flatten();
-        match (step, urgent) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (Some(left), None) => Some(left),
-            (None, right) => right,
-        }
     }
 
     #[must_use]
@@ -343,6 +343,7 @@ pub fn sort(timers: &mut [Timer]) {
         )
     });
 }
+
 #[cfg(test)]
 mod tests {
 
@@ -381,9 +382,22 @@ mod tests {
             let expected: Vec<Timer> =
                 ctx.state_value("timers").unwrap_or_default();
             assert_eq!(list(&ctx), expected, "{state}");
-            let mut reused = vec![test_context::running_timer()];
+            let mut reused =
+                vec![test_context::timer(600, Some(601_000), false)];
             list_into(&ctx, &mut reused);
             assert_eq!(reused, expected, "{state}");
+        }
+    }
+
+    #[test]
+    fn nonpositive_total_has_no_next_fraction_step() {
+        for seconds in [0, -100] {
+            let timer = Timer {
+                seconds,
+                ..test_context::timer(600, Some(601_000), false)
+            };
+            assert_eq!(timer.next_fraction_step_ms(5_000, 200), None);
+            assert_eq!(timer.fraction_step_ms(5_000, 200), 200);
         }
     }
 }

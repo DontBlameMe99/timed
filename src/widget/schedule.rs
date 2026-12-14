@@ -4,6 +4,7 @@ use super::Widget;
 use super::label::Config;
 use super::ring::RING_STEPS;
 use crate::timer::Timer;
+use crate::urgency;
 
 const MIN_INTERVAL_MS: i64 = 1_000;
 const IDLE_INTERVAL_MS: i64 = 60_000;
@@ -34,7 +35,7 @@ fn live_timers(timers: &[Timer], now: i64) -> bool {
     clippy::too_many_arguments,
     reason = "the earliest flip, timer list, display settings, clock, and render mode"
 )]
-pub(super) fn raw_delay(
+pub(super) fn raw_delay_from_earliest(
     earliest_flip: Option<i64>,
     timers: &[Timer],
     config: &Config,
@@ -47,12 +48,19 @@ pub(super) fn raw_delay(
     let mut delay =
         earliest_flip.map_or(HIDDEN_INTERVAL_MS, |at| at.saturating_sub(now));
     if let Some(nearest) = timers.first() {
-        let steps = (config.show_progress && !fallback).then_some(RING_STEPS);
-        if let Some(next) = nearest.next_step_ms(
-            nearest.remaining_ms(now),
-            steps,
-            config.colors.use_urgency,
-        ) {
+        let remaining = nearest.remaining_ms(now);
+        if config.colors.use_urgency
+            && let Some(next) =
+                urgency::next_threshold_change_ms(nearest, remaining)
+        {
+            delay = delay.min(next);
+        }
+        if config.show_progress
+            && !fallback
+            && !nearest.paused
+            && let Some(next) =
+                nearest.next_fraction_step_ms(remaining, RING_STEPS)
+        {
             delay = delay.min(next);
         }
     }
@@ -67,7 +75,7 @@ pub(super) fn select_interval(raw: Option<i64>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::fixtures::running;
+    use crate::test_context;
     #[test]
     #[expect(
         clippy::excessive_nesting,
@@ -76,11 +84,11 @@ mod tests {
     fn ring_scheduling_visits_every_quantization_step() {
         for seconds in [1_i64, 10, 59, 60, 61, 599, 600, 601, 3_600, 86_400] {
             let mut remaining = seconds.saturating_mul(1_000);
-            let mut timer = Timer {
+            let mut timer = test_context::timer(
                 seconds,
-                ends_at: Some(remaining.saturating_add(1)),
-                ..running()
-            };
+                Some(remaining.saturating_add(1)),
+                false,
+            );
             while remaining > 0 {
                 let step = timer.fraction_step_ms(remaining, RING_STEPS);
                 let Some(delay) = timer

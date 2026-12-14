@@ -18,7 +18,6 @@ use crate::urgency::{self, Colors, State};
 
 const PANEL_STEPS: u16 = 400;
 
-/// The footer node and the input state it was built from.
 type FooterCache = (i64, String, Option<String>, ui::UiNode);
 
 #[derive(Default)]
@@ -49,14 +48,8 @@ struct PanelMemo {
     gate: Gate,
 }
 
-impl Panel {
-    fn new() -> Self {
-        Self::default()
-    }
-}
-
 static PANEL: LazyLock<Mutex<Panel>> =
-    LazyLock::new(|| Mutex::new(Panel::new()));
+    LazyLock::new(|| Mutex::new(Panel::default()));
 
 fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     let state_changed = {
@@ -381,12 +374,14 @@ mod tests {
             }] })
         };
         let host = host(now);
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.colors = Some(Arc::new(Colors::from_value(Some(
-            &json!({ "useUrgency": true }),
-        ))));
-        panel.input_key = 1;
+        let mut panel = Panel {
+            open: true,
+            input_key: 1,
+            colors: Some(Arc::new(Colors::from_value(Some(
+                &json!({ "useUrgency": true }),
+            )))),
+            ..Default::default()
+        };
 
         let context = test_context::context(
             "render",
@@ -414,9 +409,11 @@ mod tests {
             "paused": false,
             "endsAt": now + 120_000
         }] });
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.input_key = 1;
+        let mut panel = Panel {
+            open: true,
+            input_key: 1,
+            ..Default::default()
+        };
         let first = test_context::context(
             "render",
             json!({}),
@@ -459,8 +456,10 @@ mod tests {
             colors: &colors,
             clock: &clock,
         };
-        let mut panel = Panel::new();
-        panel.open = true;
+        let mut panel = Panel {
+            open: true,
+            ..Default::default()
+        };
         assert!(!memo_hit(&ctx, &mut panel, &view));
         assert!(memo_hit(&ctx, &mut panel, &view));
 
@@ -495,6 +494,52 @@ mod tests {
         assert!(
             matches!(next, Some(delay) if (1..=150).contains(&delay)),
             "next change {next:?}"
+        );
+    }
+
+    /// Fifty maximal messages, all quotes so JSON escaping doubles every
+    /// byte, must keep the serialized panel render under the shell's
+    /// 64 KiB bridge line. The panel tree is the biggest line Timed
+    /// writes, so it sets the message cap.
+    #[test]
+    fn maximal_messages_fit_the_panel_bridge_line() {
+        use crate::timer::{MAX_MESSAGE_BYTES, MAX_TIMERS};
+
+        let now: i64 = 1_800_000_000_000;
+
+        let message = "\"".repeat(MAX_MESSAGE_BYTES);
+        let timers: Vec<Value> = (0..MAX_TIMERS)
+            .map(|index| {
+                json!({
+                    "id": index.to_string(),
+                    "seconds": 600,
+                    "label": "10m",
+                    "message": message,
+                    "paused": false,
+                    "endsAt": now + 600_000,
+                })
+            })
+            .collect();
+        let ctx = test_context::context(
+            "render",
+            json!({}),
+            json!({ "timers": timers }),
+            host(now),
+        );
+        let mut panel = Panel {
+            open: true,
+            input_key: 1,
+            colors: Some(Arc::new(Colors::from_value(Some(
+                &json!({ "useUrgency": true }),
+            )))),
+            ..Default::default()
+        };
+        let ops = render(&ctx, &mut panel);
+        let encoded = serde_json::to_string(&ops).expect("ops");
+        assert!(
+            encoded.len() < 64 * 1024,
+            "panel render is {} bytes",
+            encoded.len()
         );
     }
 }

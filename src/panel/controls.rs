@@ -154,9 +154,11 @@ mod tests {
             json!({ "timers": timers }),
             json!({}),
         );
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.new_text = "5m".to_owned();
+        let mut panel = Panel {
+            open: true,
+            new_text: "5m".to_owned(),
+            ..Default::default()
+        };
 
         let ops = start(&ctx, &mut panel, "5m");
         assert_eq!(panel.new_text, "5m");
@@ -171,5 +173,42 @@ mod tests {
                 .expect("op")
                 .contains("timed.command")
         }));
+    }
+
+    /// The row button encodes the verb its glyph promised. A timer paused
+    /// by another entry after render must not turn a pause click into a
+    /// resume when the click lands.
+    #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the test loops over both row verbs"
+    )]
+    fn row_buttons_send_the_encoded_verb() {
+        for (name, paused) in [("pause:one", true), ("resume:one", false)] {
+            let timer = if paused {
+                json!({ "id": "one", "seconds": 60, "label": "1m",
+                    "paused": true, "remainingMs": 30_000 })
+            } else {
+                json!({ "id": "one", "seconds": 60, "label": "1m",
+                    "paused": false, "endsAt": 60_000 })
+            };
+            let mut ctx = test_context::context(
+                "action",
+                json!({}),
+                json!({ "timers": [timer] }),
+                json!({}),
+            );
+            ctx.payload = json!({ "name": name });
+            let mut panel = Panel {
+                open: true,
+                ..Default::default()
+            };
+            let ops = action(&ctx, &mut panel);
+            assert_eq!(ops.len(), 1, "{name}");
+            let value = serde_json::to_value(&ops[0]).expect("op");
+            let verb = name.split(':').next().expect("verb");
+            assert_eq!(value["value"]["action"], json!(verb), "{name}");
+            assert_eq!(value["value"]["id"], json!("one"), "{name}");
+        }
     }
 }

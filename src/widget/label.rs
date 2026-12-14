@@ -58,7 +58,7 @@ impl BarLabel {
     }
 }
 
-pub(super) fn label(
+pub(super) fn bar_label(
     config: &Config,
     nearest: Option<&Timer>,
     now: i64,
@@ -76,7 +76,7 @@ pub(super) fn label(
     }
 }
 
-pub(super) fn set_label(
+pub(super) fn push_bar_label(
     widget: &mut Widget,
     label: BarLabel,
     ops: &mut Vec<Op>,
@@ -187,17 +187,11 @@ pub(super) fn tooltip(
         return Some(Value::String(empty));
     }
 
-    // The token the memo pass already computed for this timer, or the same
-    // token worked out here when no pass aligned one with the list.
     let token_of =
         |index: usize, timer: &Timer| match widget.memo.flips.get(index) {
             Some(flip) if widget.memo.flips.len() == timers.len() => flip.token,
             _ => duration::approx_detailed_token_ms(timer.remaining_ms(now)),
         };
-    // A label or message change moves neither token nor id, so the cached
-    // rows themselves have to agree before the tooltip can stay put. Each
-    // entry keeps the id and token it was built from, so their agreement
-    // covers both.
     let entries_unchanged = widget.tooltip_cache.len() == timers.len()
         && widget
             .tooltip_cache
@@ -213,7 +207,6 @@ pub(super) fn tooltip(
 
     let cache = &mut widget.tooltip_cache;
     cache.resize_with(timers.len(), TooltipEntry::default);
-    cache.truncate(timers.len());
     let mut rows = Vec::with_capacity(timers.len());
     for (index, (timer, entry)) in
         timers.iter().zip(cache.iter_mut()).enumerate()

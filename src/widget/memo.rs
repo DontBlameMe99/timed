@@ -7,7 +7,7 @@ use super::ring::RING_STEPS;
 use crate::duration;
 use crate::redraw::{Gate, PublishedCache, Redraw, sync};
 use crate::timer::Timer;
-use crate::urgency::State;
+use crate::urgency::{self, State};
 #[derive(Default)]
 pub(super) struct Memo {
     state: Option<Value>,
@@ -41,6 +41,20 @@ impl Flip {
             && self.ends_at == timer.ends_at
             && self.paused_ms == timer.paused_ms
             && self.paused == timer.paused
+    }
+}
+
+impl Memo {
+    pub(super) const fn invalidate(&mut self) {
+        self.gate.invalidate();
+    }
+
+    pub(super) fn earliest_flip(&self) -> Option<i64> {
+        self.flips
+            .iter()
+            .map(|flip| flip.at)
+            .min()
+            .filter(|at| *at != i64::MAX)
     }
 }
 
@@ -83,7 +97,8 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     let config = widget.config.take().unwrap_or_else(|| Config::read(ctx));
     let pass = TokenPass {
         now,
-        show_ring: config.show_progress && !widget.fallback,
+        show_ring: config.show_progress
+            && (!widget.fallback || widget.ring_failed),
         use_urgency: config.colors.use_urgency,
     };
     widget.config = Some(config);
@@ -108,7 +123,8 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
 fn host_not_ready(setting: Option<&Value>) -> bool {
     setting
         .and_then(|host| host.get("shell.font_family"))
-        .is_none()
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
 }
 
 /// Follows the widget's own settings and the host data its picture depends on,
@@ -193,19 +209,24 @@ fn compute_flip(timer: &Timer, now: i64) -> Flip {
 }
 
 fn deadline_from(memo: &Memo, pass: &TokenPass) -> Option<i64> {
-    let mut deadline = memo
-        .flips
-        .iter()
-        .map(|flip| flip.at)
-        .min()
-        .filter(|at| *at != i64::MAX);
+    let mut deadline = memo.earliest_flip();
     if let Some(nearest) = memo.timers.first() {
         let now = pass.now;
-        let steps = pass.show_ring.then_some(RING_STEPS);
-        let next = nearest
-            .next_step_ms(nearest.remaining_ms(now), steps, pass.use_urgency)
-            .map(|delay| now.saturating_add(delay));
-        deadline = [deadline, next].into_iter().flatten().min();
+        let remaining = nearest.remaining_ms(now);
+        let ring = if pass.show_ring && !nearest.paused {
+            nearest
+                .next_fraction_step_ms(remaining, RING_STEPS)
+                .map(|delay| now.saturating_add(delay))
+        } else {
+            None
+        };
+        let threshold = if pass.use_urgency {
+            urgency::next_threshold_change_ms(nearest, remaining)
+                .map(|delay| now.saturating_add(delay))
+        } else {
+            None
+        };
+        deadline = [deadline, ring, threshold].into_iter().flatten().min();
     }
     deadline
 }

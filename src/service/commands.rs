@@ -5,7 +5,9 @@ use std::borrow::Cow;
 use crate::duration;
 use crate::i18n::tr;
 use crate::math::quotient;
-use crate::timer::{LAST_COMMAND_KEY, MAX_TIMERS, Timer};
+use crate::timer::{
+    LAST_COMMAND_KEY, MAX_FUTURE_MS, MAX_TIMERS, Timer, bounded_message,
+};
 
 use super::Service;
 
@@ -114,7 +116,8 @@ fn start_timer(
     id: &str,
     message: Option<String>,
 ) -> bool {
-    if !(1..=duration::MAX_SECONDS).contains(&seconds)
+    if id.is_empty()
+        || !(1..=duration::MAX_SECONDS).contains(&seconds)
         || service.timers.iter().any(|timer| timer.id == id)
     {
         return false;
@@ -131,7 +134,7 @@ fn start_timer(
         id.to_owned(),
         seconds,
         label.clone(),
-        message,
+        message.and_then(bounded_message),
         Some(ctx.now_ms.saturating_add(seconds.saturating_mul(1_000))),
     ));
     service.sync_write = true;
@@ -154,30 +157,26 @@ fn command_seconds(command: &Value) -> Option<i64> {
     Some(number.floor() as i64)
 }
 
-fn command_id(command: &Value) -> Option<Cow<'_, str>> {
-    // A present `id` never falls back, whatever its type.
-    if let Some(value) = command.get("id") {
-        return scalar_text(value);
-    }
-    let sequence = scalar_text(command.get("n")?)?;
-    // A start carries no id. Name it for its entry, so two entries starting
-    // in one millisecond do not collide on the sequence alone.
-    match command.get("entry").and_then(Value::as_str) {
-        Some(entry) if !entry.is_empty() => {
-            Some(Cow::Owned(format!("{entry}-{sequence}")))
-        }
-        _ => Some(sequence),
-    }
-}
-
-/// A string or number command field as text. Any other shape reads as none.
-fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
+fn id_text(value: &Value) -> Option<Cow<'_, str>> {
     match value {
         Value::String(text) => Some(Cow::Borrowed(text.as_str())),
         Value::Number(number) => Some(Cow::Owned(number.to_string())),
         Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
             None
         }
+    }
+}
+
+fn command_id(command: &Value) -> Option<Cow<'_, str>> {
+    if let Some(value) = command.get("id") {
+        return id_text(value);
+    }
+    let sequence = id_text(command.get("n")?)?;
+    match command.get("entry").and_then(Value::as_str) {
+        Some(entry) if !entry.is_empty() => {
+            Some(Cow::Owned(format!("{entry}-{sequence}")))
+        }
+        _ => Some(sequence),
     }
 }
 
@@ -194,6 +193,11 @@ pub(super) fn handle_command(
     let Some(sequence) = command.get("n").and_then(Value::as_i64) else {
         return false;
     };
+    // A sequence far ahead of the clock is corrupt state. Refuse it
+    // unrecorded, or it wedges the entry forever.
+    if sequence > ctx.now_ms.saturating_add(MAX_FUTURE_MS) {
+        return false;
+    }
     let entry = command.get("entry").and_then(Value::as_str).unwrap_or("");
     if let Some(current) = service.last_commands.get_mut(entry) {
         if sequence <= *current {
@@ -285,7 +289,9 @@ pub(super) fn ipc(
 mod tests {
     use serde_json::json;
 
-    use crate::timer::{saved_last_commands, seed_sequence, start_command};
+    use crate::timer::{
+        MAX_MESSAGE_BYTES, saved_last_commands, seed_sequence, start_command,
+    };
 
     use super::*;
     use crate::test_context;
@@ -364,6 +370,40 @@ mod tests {
     }
 
     #[test]
+    fn start_timer_refuses_an_empty_id() {
+        let ctx =
+            test_context::context("start", json!({}), json!({}), json!({}));
+        let mut service = Service::new();
+        let mut ops = Vec::new();
+        assert!(!start_timer(&ctx, &mut service, &mut ops, 60, "", None));
+        assert_eq!(service.timers.len(), 0);
+    }
+
+    #[test]
+    fn maximal_messages_are_capped_at_the_limit() {
+        let ctx = test_context::empty("start");
+        let mut service = Service::new();
+        let mut ops = Vec::new();
+        let long = "x".repeat(600);
+        for index in 0..MAX_TIMERS {
+            assert!(start_timer(
+                &ctx,
+                &mut service,
+                &mut ops,
+                60,
+                &index.to_string(),
+                Some(long.clone()),
+            ));
+        }
+        for timer in &service.timers {
+            assert_eq!(
+                timer.message.as_ref().expect("message").len(),
+                MAX_MESSAGE_BYTES
+            );
+        }
+    }
+
+    #[test]
     fn two_entries_in_one_millisecond_both_apply() {
         const NOW: i64 = 1_800_000_000_000;
         const SAVED: i64 = NOW - 1_000;
@@ -383,7 +423,8 @@ mod tests {
         let panel = send_from("panel", 60);
         let launcher = send_from("launcher", 120);
         assert_eq!(panel["n"], launcher["n"]);
-        let host_ctx = test_context::empty("host_callback");
+        let mut host_ctx = test_context::empty("host_callback");
+        host_ctx.now_ms = NOW;
         let apply =
             |service: &mut Service, command: &Value, ops: &mut Vec<Op>| {
                 handle_command(&host_ctx, service, command, ops)
@@ -414,13 +455,39 @@ mod tests {
             .expect("saved last command");
         assert_eq!(saved, json!({ "launcher": NOW, "panel": NOW }));
         let mut restarted = Service::new();
-        restarted.last_commands = saved_last_commands(&test_context::context(
+        let mut seed_ctx = test_context::context(
             "load",
             json!({}),
             json!({}),
             json!({ "timed_last_command": saved }),
-        ));
+        );
+        seed_ctx.now_ms = NOW;
+        restarted.last_commands = saved_last_commands(&seed_ctx);
         assert!(!apply(&mut restarted, &panel, &mut Vec::new()));
         assert!(!apply(&mut restarted, &launcher, &mut Vec::new()));
+    }
+
+    /// A sequence implausibly far in the future must not be recorded, or
+    /// every later command from that entry dedupes as stale forever.
+    #[test]
+    fn future_sequence_is_refused_unrecorded() {
+        const NOW: i64 = 1_800_000_000_000;
+        let mut ctx = test_context::empty("host_callback");
+        ctx.now_ms = NOW;
+        let mut service = Service::new();
+        let mut ops = Vec::new();
+        let future = json!({
+            "action": "start", "seconds": 60,
+            "n": i64::MAX, "entry": "panel",
+        });
+        assert!(!handle_command(&ctx, &mut service, &future, &mut ops));
+        assert_eq!(service.timers.len(), 0);
+        assert_eq!(service.last_commands.len(), 0);
+        let normal = json!({
+            "action": "start", "seconds": 60,
+            "n": NOW, "entry": "panel",
+        });
+        assert!(handle_command(&ctx, &mut service, &normal, &mut ops));
+        assert_eq!(service.timers.len(), 1);
     }
 }

@@ -4,13 +4,13 @@ use noctalia_rs::{Context, Op, Props, ui};
 
 use super::Widget;
 use super::label::{
-    BarLabel, Config, Tooltip, badge_role, count_badge, label, set_label,
-    tooltip,
+    BarLabel, Config, Tooltip, badge_role, bar_label, count_badge,
+    push_bar_label, tooltip,
 };
 use super::memo::memo_hit;
 use super::ring::Ring;
 use super::schedule::{
-    HIDDEN_INTERVAL_MS, raw_delay, select_interval, set_interval,
+    HIDDEN_INTERVAL_MS, raw_delay_from_earliest, select_interval, set_interval,
 };
 use crate::duration;
 use crate::timer::{COLORS_KEY, Timer};
@@ -55,7 +55,7 @@ fn render_timers(
     let count = timers.len();
     let now = ctx.now_ms;
     let badge = badge_role(nearest, now, &config.colors);
-    let fallback = Fallback {
+    let face = Face {
         config,
         nearest,
         count,
@@ -63,25 +63,23 @@ fn render_timers(
         vertical,
         now,
     };
-    draw_face(ctx, widget, &fallback, &mut ops);
+    draw_face(ctx, widget, &face, &mut ops);
 
     if let Some(value) = tooltip(ctx, widget, &Tooltip { timers, now }) {
         ops.push(Op::BarTooltip { value });
     }
-    // The memo pass always aligns the flips with the timers before a miss
-    // reaches this render, so the earliest flip is the loop result.
-    let earliest = widget
-        .memo
-        .flips
-        .iter()
-        .map(|flip| flip.at)
-        .min()
-        .filter(|at| *at != i64::MAX);
-    let raw = raw_delay(earliest, timers, config, now, widget.fallback);
+    let raw = raw_delay_from_earliest(
+        widget.memo.earliest_flip(),
+        timers,
+        config,
+        now,
+        widget.fallback && !widget.ring_failed,
+    );
     widget.memo.gate.valid_until = raw.map(|delay| now.saturating_add(delay));
     set_interval(widget, select_interval(raw), &mut ops);
     ops
 }
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the render state, the timer list, the settings, and the op sink"
@@ -108,17 +106,23 @@ fn hidden_idle(
 fn draw_face(
     ctx: &Context,
     widget: &mut Widget,
-    fallback: &Fallback<'_>,
+    face: &Face<'_>,
     ops: &mut Vec<Op>,
 ) {
-    let drawn =
-        fallback.config.show_progress && draw_ring(ctx, widget, fallback, ops);
+    let drawn = face.config.show_progress && draw_ring(ctx, widget, face, ops);
     widget.fallback = !drawn;
+    // A failed ring write keeps the ring step in the memo tokens, so the
+    // next step retries the write instead of waiting for a text change.
+    // Progress being off is not a failure and keeps no such token. While
+    // the nearest timer is paused its step cannot move, so a failed write
+    // then retries only on the next state or text change. The text tree
+    // drawn meanwhile is the full widget face, so nothing shows wrong.
+    widget.ring_failed = face.config.show_progress && !drawn;
     if !drawn {
         widget.image_set = false;
         widget.text = None;
         widget.color = None;
-        ops.extend(fallback_tree(fallback));
+        ops.extend(fallback_tree(face));
     }
 }
 
@@ -129,30 +133,32 @@ fn draw_face(
 fn draw_ring(
     ctx: &Context,
     widget: &mut Widget,
-    fallback: &Fallback<'_>,
+    face: &Face<'_>,
     ops: &mut Vec<Op>,
 ) -> bool {
-    let config = fallback.config;
+    let config = face.config;
     let ring = Ring {
-        timer: fallback.nearest,
-        count: fallback.count,
+        timer: face.nearest,
+        count: face.count,
         show_count: config.show_count,
-        badge: fallback.badge,
+        badge: face.badge,
     };
     if !widget.write_ring(ctx, &ring, ops) {
-        widget.memo.gate.invalidate();
+        if !widget.ring_failed {
+            widget.memo.invalidate();
+        }
         return false;
     }
-    let bar_label = if fallback.vertical {
+    let label = if face.vertical {
         BarLabel::plain()
     } else {
-        label(config, fallback.nearest, fallback.now)
+        bar_label(config, face.nearest, face.now)
     };
-    set_label(widget, bar_label, ops);
+    push_bar_label(widget, label, ops);
     true
 }
 
-struct Fallback<'a> {
+struct Face<'a> {
     config: &'a Config,
     nearest: Option<&'a Timer>,
     count: usize,
@@ -161,8 +167,8 @@ struct Fallback<'a> {
     now: i64,
 }
 
-fn fallback_tree(spec: &Fallback<'_>) -> Vec<Op> {
-    let Fallback {
+fn fallback_tree(spec: &Face<'_>) -> Vec<Op> {
+    let Face {
         config,
         nearest,
         count,
@@ -338,6 +344,69 @@ mod tests {
                 value["op"] == json!("bar_text") && value["text"] == json!("")
             }),
             "disabled text should send no label: {hidden_ops:?}"
+        );
+    }
+
+    /// A ring file that cannot be written falls back to the text tree, and
+    /// the retry is scheduled on the next ring step, not the next text
+    /// change, so a healed directory recovers the ring within one step.
+    #[cfg(unix)]
+    #[test]
+    fn ring_retries_on_the_next_step_after_a_failed_write() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let now: i64 = 1_800_000_000_000;
+        let state = json!({ "timers": [{
+            "id": "one",
+            "seconds": 600,
+            "label": "10m",
+            "paused": false,
+            "endsAt": now + 600_000,
+        }] });
+        let host = json!({
+            "now_ms": now,
+            "bar": { "vertical": false, "output_name": "DP-1" },
+            "colors": {},
+            "setting": { "shell.font_family": "sans-serif" },
+            "timed_state_version": 0,
+        });
+        let config = json!({
+            "show_text": true,
+            "show_count": true,
+            "show_progress": true,
+            "hide_when_idle": false,
+            "use_urgency_colors": true,
+        });
+        let mut ctx = test_context::context("render", config, state, host);
+        let mut widget = Widget::default();
+        let read_only = fs::Permissions::from_mode(0o555);
+        let writable = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(&ctx.data_dir, read_only)
+            .expect("read-only data dir");
+
+        let failed = render(&ctx, &mut widget);
+        assert!(
+            failed.iter().any(|op| {
+                serde_json::to_value(op).expect("op")["op"]
+                    == json!("bar_render")
+            }),
+            "a failed write should draw the text tree: {failed:?}"
+        );
+        // A second failing pass must not lose the ring-step cadence.
+        let _ = render(&ctx, &mut widget);
+        fs::set_permissions(&ctx.data_dir, writable)
+            .expect("writable data dir");
+        assert_eq!(widget.interval, Some(1501));
+
+        ctx.now_ms = now + 1501;
+        let recovered = render(&ctx, &mut widget);
+        assert!(
+            recovered.iter().any(|op| {
+                serde_json::to_value(op).expect("op")["op"]
+                    == json!("bar_image")
+            }),
+            "the ring should return on the next step: {recovered:?}"
         );
     }
 }

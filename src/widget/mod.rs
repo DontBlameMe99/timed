@@ -31,6 +31,7 @@ struct Widget {
     ring: Option<Picture>,
     image_set: bool,
     fallback: bool,
+    ring_failed: bool,
     tooltip: Option<String>,
     empty_tooltip: Option<String>,
     tooltip_cache: Vec<label::TooltipEntry>,
@@ -67,22 +68,5 @@ pub fn update(ctx: &Context) -> Result<Vec<Op>> {
             Ok(Vec::new())
         }
         _ => Ok(render(ctx, &mut lock(&WIDGET))),
-    }
-}
-
-#[cfg(test)]
-mod fixtures {
-    use crate::timer::Timer;
-
-    pub(super) fn running() -> Timer {
-        Timer {
-            id: "one".to_owned(),
-            seconds: 100,
-            label: "1m 40s".to_owned(),
-            message: None,
-            paused: false,
-            ends_at: Some(1_100_000),
-            paused_ms: None,
-        }
     }
 }

@@ -51,8 +51,6 @@ impl Memo {
         self.valid = false;
     }
 
-    /// The earliest time any recorded flip comes due, or `None` when every
-    /// flip is a paused or ended timer, whose text cannot move on its own.
     pub(super) fn earliest_flip(&self) -> Option<i64> {
         self.flips
             .iter()

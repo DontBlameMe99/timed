@@ -169,14 +169,10 @@ fn prune_bridge(source: &str) -> io::Result<String> {
         "\n}\n",
         USED_SETTINGS,
     )?;
-    // Silent: the bridge no longer has a byte copy step, and the value is
-    // already a JSON string.
     bridge = bridge.replace(
         "noctalia.json.encode(encodeBytes(response))",
         "noctalia.json.encode(response)",
     );
-    // Silent: drop the bookkeeping for a fixed host snapshot the helper no
-    // longer sends.
     bridge = bridge
         .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
         .replace("    -- A fresh helper has no cached fixed snapshot.\n", "")
@@ -185,8 +181,6 @@ fn prune_bridge(source: &str) -> io::Result<String> {
             "",
         )
         .replace("    fixed_sent = false\n", "");
-    // The helpers that merged a fixed snapshot with a live one are gone,
-    // because the bridge now snapshots per request instead.
     replace_block(&mut bridge, "local function sameValue", "\nend\n", "")?;
     replace_block(&mut bridge, "local function mergeHost", "\nend\n", "")?;
     replace_block(

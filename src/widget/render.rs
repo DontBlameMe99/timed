@@ -67,8 +67,6 @@ fn render_timers(
     if let Some(value) = tooltip(ctx, widget, &Tooltip { timers, now }) {
         ops.push(Op::BarTooltip { value });
     }
-    // The memo pass always aligns the flips with the timers before a miss
-    // reaches this render, so the earliest flip is the loop result.
     let raw = raw_delay_from_earliest(
         widget.memo.earliest_flip(),
         timers,

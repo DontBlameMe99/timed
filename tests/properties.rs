@@ -3,6 +3,7 @@ use std::process::Command;
 use proptest::prelude::*;
 use proptest::{collection, option};
 use timed::duration::{self, DAY};
+use timed::test_context::timer;
 use timed::timer::{self, Timer};
 use timed::urgency::State;
 
@@ -73,18 +74,6 @@ fn oracle(segments: &[Segment]) -> Option<i64> {
     i64::try_from(rounded)
         .ok()
         .filter(|seconds| *seconds >= 1 && *seconds <= MAX_SECONDS)
-}
-
-fn timer(seconds: i64, ends_at: Option<i64>, paused: bool) -> Timer {
-    Timer {
-        id: "one".to_owned(),
-        seconds,
-        label: String::new(),
-        message: None,
-        paused,
-        ends_at,
-        paused_ms: None,
-    }
 }
 
 fn ceil_seconds(milliseconds: i64) -> i64 {
@@ -175,11 +164,7 @@ proptest! {
         }
         let seconds_left = value.remaining_seconds(now);
         if left <= i64::MAX.saturating_sub(999) {
-            let expected = i128::from(left)
-                .saturating_add(999)
-                .checked_div(1_000)
-                .unwrap_or(0);
-            prop_assert_eq!(i128::from(seconds_left), expected);
+            prop_assert_eq!(seconds_left, ceil_seconds(left));
         }
     }
 

@@ -80,27 +80,6 @@ impl Picture {
     }
 }
 
-impl Picture {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the five values a picture is compared by"
-    )]
-    fn matches(
-        &self,
-        arc: &str,
-        track: &str,
-        font: &str,
-        step: u16,
-        count: Option<usize>,
-    ) -> bool {
-        self.arc == arc
-            && self.track == track
-            && self.font == font
-            && self.step == step
-            && self.count == count
-    }
-}
-
 fn count_markup(font: &str, arc: &str, count: Option<&str>) -> String {
     count.map_or_else(String::new, |total| {
         let size = if total.len() > 1 { 16 } else { 19 };
@@ -131,7 +110,13 @@ impl Widget {
     ) -> bool {
         let (arc, track, font, step, count) = ring.values(ctx);
         if self.ring.as_ref().is_some_and(|picture| {
-            picture.matches(arc, track, font, step, count)
+            (
+                picture.arc.as_str(),
+                picture.track.as_str(),
+                picture.font.as_str(),
+                picture.step,
+                picture.count,
+            ) == (arc, track, font, step, count)
         }) {
             self.show_image(ctx, ops);
             return true;

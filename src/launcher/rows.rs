@@ -54,7 +54,7 @@ impl RowCache {
     }
 }
 
-fn count_text(ctx: &Context, count: usize) -> String {
+fn stop_all_subtitle(ctx: &Context, count: usize) -> String {
     if count == 1 {
         return tr(ctx, "launcher.one_timer", &[]);
     }
@@ -275,7 +275,7 @@ pub(super) fn rows(
                 vec![row(
                     "stop-all",
                     &tr(ctx, "launcher.stop_all", &[]),
-                    &count_text(ctx, total),
+                    &stop_all_subtitle(ctx, total),
                     "player-stop",
                 )]
             }

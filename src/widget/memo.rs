@@ -4,7 +4,6 @@ use serde_json::Value;
 use super::Widget;
 use super::label::Config;
 use super::ring::RING_STEPS;
-use super::schedule::next_ring_change_ms;
 use crate::duration;
 use crate::redraw::{PublishedCache, Redraw};
 use crate::timer::Timer;
@@ -50,6 +49,14 @@ impl Flip {
 impl Memo {
     pub(super) const fn invalidate(&mut self) {
         self.valid = false;
+    }
+
+    pub(super) fn earliest_flip(&self) -> Option<i64> {
+        self.flips
+            .iter()
+            .map(|flip| flip.at)
+            .min()
+            .filter(|at| *at != i64::MAX)
     }
 }
 
@@ -216,26 +223,20 @@ fn compute_flip(timer: &Timer, now: i64) -> Flip {
 }
 
 fn deadline_from(memo: &Memo, pass: &TokenPass) -> Option<i64> {
-    let mut deadline = memo
-        .flips
-        .iter()
-        .map(|flip| flip.at)
-        .min()
-        .filter(|at| *at != i64::MAX);
+    let mut deadline = memo.earliest_flip();
     if let Some(nearest) = memo.timers.first() {
         let now = pass.now;
+        let remaining = nearest.remaining_ms(now);
         let ring = if pass.show_ring && !nearest.paused {
-            next_ring_change_ms(nearest, now)
+            nearest
+                .next_fraction_step_ms(remaining, RING_STEPS)
                 .map(|delay| now.saturating_add(delay))
         } else {
             None
         };
         let threshold = if pass.use_urgency {
-            urgency::next_threshold_change_ms(
-                nearest,
-                nearest.remaining_ms(now),
-            )
-            .map(|delay| now.saturating_add(delay))
+            urgency::next_threshold_change_ms(nearest, remaining)
+                .map(|delay| now.saturating_add(delay))
         } else {
             None
         };

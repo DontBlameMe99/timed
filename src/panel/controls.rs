@@ -154,9 +154,11 @@ mod tests {
             json!({ "timers": timers }),
             json!({}),
         );
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.new_text = "5m".to_owned();
+        let mut panel = Panel {
+            open: true,
+            new_text: "5m".to_owned(),
+            ..Default::default()
+        };
 
         let ops = start(&ctx, &mut panel, "5m");
         assert_eq!(panel.new_text, "5m");
@@ -197,8 +199,10 @@ mod tests {
                 json!({}),
             );
             ctx.payload = json!({ "name": name });
-            let mut panel = Panel::new();
-            panel.open = true;
+            let mut panel = Panel {
+                open: true,
+                ..Default::default()
+            };
             let ops = action(&ctx, &mut panel);
             assert_eq!(ops.len(), 1, "{name}");
             let value = serde_json::to_value(&ops[0]).expect("op");

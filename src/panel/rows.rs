@@ -164,7 +164,7 @@ fn subtitle_hit(key: &SubtitleKey, timer: &Timer, clock: &Clock) -> bool {
     }
     timer.paused
         || (key.ends_at == timer.ends_at
-            && key.format == end_format(timer, clock))
+            && key.format == timer.ends_at_format(clock))
 }
 
 fn subtitle_key(timer: &Timer, clock: &Clock) -> SubtitleKey {
@@ -178,19 +178,11 @@ fn subtitle_key(timer: &Timer, clock: &Clock) -> SubtitleKey {
         SubtitleKey {
             paused: false,
             ends_at: timer.ends_at,
-            format: end_format(timer, clock).to_owned(),
+            format: timer.ends_at_format(clock).to_owned(),
         }
     }
 }
-/// The shell format an end time reads in: a date once the timer runs past
-/// a day, a clock time before that.
-fn end_format<'c>(timer: &Timer, clock: &'c Clock<'_>) -> &'c str {
-    if timer.remaining_seconds(clock.now) >= duration::DAY {
-        &clock.date
-    } else {
-        &clock.time
-    }
-}
+
 
 pub(super) fn header(ctx: &Context, count: usize) -> ui::UiNode {
     let mut children = vec![ui::row(

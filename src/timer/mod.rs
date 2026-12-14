@@ -4,8 +4,6 @@ mod commands;
 use noctalia_rs::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::cmp::Ordering;
-
 use crate::duration::DAY;
 use crate::i18n::tr;
 use crate::math::quotient;
@@ -93,20 +91,22 @@ impl Timer {
 
     #[must_use]
     pub fn ends_at_text(&self, ctx: &Context, clock: &Clock<'_>) -> String {
-        let format = if self.remaining_seconds(clock.now) >= DAY {
-            &*clock.date
-        } else {
-            &*clock.time
-        };
+        let format = self.ends_at_format(clock);
         self.ends_at.map_or_else(String::new, |end| {
             format_time(ctx, format, end.div_euclid(1_000))
         })
     }
 
     #[must_use]
-    pub fn fraction_step(&self, now: i64, steps: u16) -> u16 {
-        self.fraction_step_ms(self.remaining_ms(now), steps)
+    pub fn ends_at_format<'a>(&self, clock: &'a Clock<'_>) -> &'a str {
+        if self.remaining_seconds(clock.now) >= DAY {
+            &*clock.date
+        } else {
+            &*clock.time
+        }
     }
+
+
 
     #[must_use]
     pub(crate) fn fraction_step_ms(&self, remaining: i64, steps: u16) -> u16 {
@@ -319,26 +319,16 @@ pub fn state_revision(ctx: &Context) -> Option<i64> {
 }
 
 pub fn sort(timers: &mut [Timer]) {
-    if timers
-        .is_sorted_by(|left, right| order(left, right) != Ordering::Greater)
-    {
-        return;
-    }
-    timers.sort_by(order);
-}
-
-fn order(left: &Timer, right: &Timer) -> Ordering {
-    match (left.paused, right.paused) {
-        (false, true) => Ordering::Less,
-        (true, false) => Ordering::Greater,
-        (true, true) => left
-            .paused_ms
-            .unwrap_or(0)
-            .cmp(&right.paused_ms.unwrap_or(0)),
-        (false, false) => {
-            left.ends_at.unwrap_or(0).cmp(&right.ends_at.unwrap_or(0))
-        }
-    }
+    timers.sort_by_key(|timer| {
+        (
+            timer.paused,
+            if timer.paused {
+                timer.paused_ms.unwrap_or(0)
+            } else {
+                timer.ends_at.unwrap_or(0)
+            },
+        )
+    });
 }
 #[cfg(test)]
 mod tests {

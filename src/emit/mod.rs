@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use crate::build_plugin;
 use crate::timer::{COLORS_KEY, COMMAND_KEY, LAST_COMMAND_KEY, STATE_KEY};
-use noctalia_rs::{EntryKind, Plugin};
+use noctalia_rs::{Entry, EntryKind, Plugin};
 
 const USED_SETTINGS: &str = include_str!("luau/used_settings.lua");
 
@@ -48,54 +48,96 @@ fn failure(message: &str) -> ExitCode {
 
 fn emit(dir: &Path, helper: &str) -> io::Result<()> {
     let plugin = build_plugin();
-    check_the_widget_entry(&plugin)?;
+    check_the_entries(&plugin)?;
     plugin.emit(dir, helper)?;
+    rewrite(&dir.join("lib/bridge.luau"), prune_bridge)?;
+    rewrite(&dir.join("panel.luau"), prune_panel)
+}
 
-    let bridge_path = dir.join("lib/bridge.luau");
-    let source = fs::read_to_string(&bridge_path)?;
-    let fixed = prune_bridge(&source)?;
+/// Reads one generated file, runs `transform` over it, and writes it back
+/// only when the transform changed it.
+fn rewrite(
+    path: &Path,
+    transform: fn(&str) -> io::Result<String>,
+) -> io::Result<()> {
+    let source = fs::read_to_string(path)?;
+    let fixed = transform(&source)?;
     if fixed != source {
-        fs::write(&bridge_path, fixed)?;
+        fs::write(path, fixed)?;
     }
-    let panel_path = dir.join("panel.luau");
-    let source = fs::read_to_string(&panel_path)?;
-    let fixed = prune_panel(&source)?;
-    if fixed != source {
-        fs::write(&panel_path, fixed)?;
-    }
-
     Ok(())
 }
 
-/// Both bridge partials branch on the widget entry id. A manifest rename missing one
-/// silently drops bar fields or widget colors and font, so refuse to start on disagreement.
-fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
-    let Some(widget) = plugin
+/// The entry of the kind `pred` picks, or an error naming what is missing.
+fn entry_id<'a>(
+    plugin: &'a Plugin,
+    what: &str,
+    pred: impl Fn(&Entry) -> bool,
+) -> io::Result<&'a str> {
+    plugin
         .entries
         .iter()
-        .find(|entry| matches!(entry.kind, EntryKind::Widget))
-    else {
-        return Err(io::Error::other("the plugin has no widget entry"));
-    };
-    let id = widget.id.as_ref();
-    for (partial, source, branch) in [
+        .find(|entry| pred(entry))
+        .map(|entry| entry.id.as_ref())
+        .ok_or_else(|| {
+            io::Error::other(format!("the plugin has no {what} entry"))
+        })
+}
+
+/// One entry-check row: partial name, prefix, entry id, and the kind the error names.
+type BranchRow<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
+/// Fails on the first row whose partial lacks the branch needle, naming
+/// the partial, the kind, and the id.
+fn check_branches(rows: &[BranchRow<'_>]) -> io::Result<()> {
+    for &(partial, source, prefix, id, what) in rows {
+        if !source.contains(&format!("{prefix}\"{id}\"")) {
+            return Err(io::Error::other(format!(
+                "{partial} does not branch on the {what} entry {id}"
+            )));
+        }
+    }
+    Ok(())
+}
+/// Both bridge partials branch on entry ids by kind and are written by
+/// hand, so a manifest rename that misses one silently drops fields: emit
+/// refuses to start on a disagreement. The global launcher stays on the
+/// empty branch by design.
+fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
+    let widget = entry_id(plugin, "widget", |entry| {
+        matches!(entry.kind, EntryKind::Widget)
+    })?;
+    let panel = entry_id(plugin, "panel", |entry| {
+        matches!(entry.kind, EntryKind::Panel { .. })
+    })?;
+    let service = entry_id(plugin, "service", |entry| {
+        matches!(entry.kind, EntryKind::Service)
+    })?;
+    let launcher = entry_id(plugin, "prefixed launcher", |entry| {
+        matches!(entry.kind, EntryKind::LauncherProvider { .. })
+            && entry
+                .config
+                .as_ref()
+                .and_then(|config| config.include_in_global_search)
+                != Some(true)
+    })?;
+    // Checked in table order, widget rows first.
+    check_branches(&[
         (
             "src/emit/luau/snapshot.lua",
             SNAPSHOT,
-            format!("if M.entry == \"{id}\""),
+            "if M.entry == ",
+            widget,
+            "widget",
         ),
         (
             "src/emit/luau/entry_snapshot.lua",
             ENTRY_SNAPSHOT,
-            format!("if entry == \"{id}\""),
+            "if entry == ",
+            widget,
+            "widget",
         ),
-    ] {
-        if !source.contains(&branch) {
-            return Err(io::Error::other(format!(
-                "{partial} does not branch on the widget entry {id}"
-            )));
-        }
-    }
+    ])?;
     for key in [COMMAND_KEY, LAST_COMMAND_KEY, COLORS_KEY] {
         if !SNAPSHOT.contains(&format!("\"{key}\"")) {
             return Err(io::Error::other(format!(
@@ -103,63 +145,42 @@ fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
             )));
         }
     }
-    let panel = plugin
-        .entries
-        .iter()
-        .find(|entry| matches!(entry.kind, EntryKind::Panel { .. }));
-    let service = plugin
-        .entries
-        .iter()
-        .find(|entry| matches!(entry.kind, EntryKind::Service));
-    let panel_id = panel.map(|entry| entry.id.as_ref());
-    for (name, found) in [("panel", panel), ("service", service)] {
-        let Some(entry) = found else {
-            return Err(io::Error::other(format!(
-                "the plugin has no {name} entry"
-            )));
-        };
-        let id = entry.id.as_ref();
-        if !SNAPSHOT.contains(&format!("M.entry == \"{id}\"")) {
-            return Err(io::Error::other(format!(
-                "src/emit/luau/snapshot.lua does not branch on the {name} entry {id}"
-            )));
-        }
-    }
-    if let Some(id) = panel_id
-        && !ENTRY_SNAPSHOT.contains(&format!("entry == \"{id}\""))
-    {
-        return Err(io::Error::other(format!(
-            "src/emit/luau/entry_snapshot.lua does not branch on the panel entry {id}"
-        )));
-    }
-    check_the_launcher_entry(plugin)?;
+    check_branches(&[
+        (
+            "src/emit/luau/snapshot.lua",
+            SNAPSHOT,
+            "M.entry == ",
+            panel,
+            "panel",
+        ),
+        (
+            "src/emit/luau/snapshot.lua",
+            SNAPSHOT,
+            "M.entry == ",
+            service,
+            "service",
+        ),
+        (
+            "src/emit/luau/entry_snapshot.lua",
+            ENTRY_SNAPSHOT,
+            "entry == ",
+            panel,
+            "panel",
+        ),
+        (
+            "src/emit/luau/entry_snapshot.lua",
+            ENTRY_SNAPSHOT,
+            "entry == ",
+            launcher,
+            "launcher",
+        ),
+    ])?;
     Ok(())
 }
 
-fn check_the_launcher_entry(plugin: &Plugin) -> io::Result<()> {
-    let prefixed = plugin.entries.iter().find(|entry| {
-        matches!(entry.kind, EntryKind::LauncherProvider { .. })
-            && entry
-                .config
-                .as_ref()
-                .and_then(|config| config.include_in_global_search)
-                != Some(true)
-    });
-    let Some(entry) = prefixed else {
-        return Err(io::Error::other(
-            "the plugin has no prefixed launcher entry",
-        ));
-    };
-    let id = entry.id.as_ref();
-    if ENTRY_SNAPSHOT.contains(&format!("entry == \"{id}\"")) {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "src/emit/luau/entry_snapshot.lua does not branch on the launcher entry {id}"
-        )))
-    }
-}
-
+/// Trims the generated bridge to the parts the plugin reads. Assertive
+/// swaps error when their anchor is gone, so an upstream rename names the
+/// step. Silent replaces only tidy text and no-op when absent.
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
     replace_block(&mut bridge, "local COLOR_ROLES = {", "\n}\n", USED_COLORS)?;
@@ -195,6 +216,7 @@ fn prune_bridge(source: &str) -> io::Result<String> {
         "\nend\n",
         SPOOL,
     )?;
+    drop_timer_scheduler(&mut bridge)?;
     rewrite_setup(&mut bridge)?;
     declare_state_texts(&mut bridge)?;
     refresh_state_texts(&mut bridge)?;
@@ -209,6 +231,72 @@ fn prune_bridge(source: &str) -> io::Result<String> {
         ));
     }
     Ok(bridge)
+}
+
+/// Drops the bridge timer scheduler and the op handlers Timed never emits
+/// (`timer_start`, `timer_cancel`, `open_settings`, `desktop_widget_render`,
+/// `layer_*`). Timed sets one interval and never starts bridge timers.
+/// Function swaps assert; the rest are silent replaces.
+fn drop_timer_scheduler(bridge: &mut String) -> io::Result<()> {
+    for (marker, replacement) in [
+        ("local function schedule_timers()", ""),
+        ("local function timer_tick()", ""),
+        (
+            "local function timer_start(handle, ms, callback, every)",
+            "",
+        ),
+        ("local function timer_cancel(handle)", ""),
+        (
+            "local function timer_base(ms)",
+            "local function timer_base(ms)\n  apply_tick(ms)\nend",
+        ),
+    ] {
+        replace_block(bridge, marker, "\nend\n", replacement)?;
+    }
+    *bridge = bridge
+        .replace("local timer_base_ms = 1000\n", "")
+        .replace(
+            "local timer_last_now = nil\nlocal timers = {}\nlocal cancelled = {}\nlocal due_handles = {}\n",
+            "",
+        )
+        .replace(
+            "  timer_start = function(op)\n    timer_start(op.handle, op.ms, materialize(op.callback), op.recurring == true)\n  end,\n",
+            "",
+        )
+        .replace(
+            "  timer_cancel = function(op) timer_cancel(op.handle) end,\n",
+            "",
+        )
+        .replace(
+            "  open_settings = function(op) noctalia.openSettings() end,\n",
+            "",
+        )
+        .replace(
+            "  desktop_widget_render = function(op)\n    desktopWidget.render(render_node(op.tree))\n  end,\n",
+            "",
+        )
+        .replace(
+            "  layer_show = function(op) noctalia.layer.show(op.id) end,\n",
+            "",
+        )
+        .replace(
+            "  layer_hide = function(op) noctalia.layer.hide(op.id) end,\n",
+            "",
+        )
+        .replace(
+            "  layer_render = function(op) layer.render(render_node(op.tree)) end,\n",
+            "",
+        )
+        .replace(
+            "  layer_configure = function(op) noctalia.layer.configure(op.id, op.props) end,\n",
+            "",
+        )
+        .replace(
+            "    if boot ~= nil and boot ~= message.boot then\n      -- The helper restart restarts its timer ids from 1, so stale local\n      -- timers could replace or suppress the new ones.\n      timers = {}\n      cancelled = {}\n      due_handles = {}\n      apply_tick(timer_base_ms)\n    end\n",
+            "",
+        )
+        .replace("  timer_tick(false)\n", "");
+    Ok(())
 }
 
 #[expect(

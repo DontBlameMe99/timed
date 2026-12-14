@@ -38,6 +38,46 @@ impl<T: PartialEq> Redraw<T> {
     }
 }
 
+/// The validity window a render cache keeps. `None` for `valid_until`
+/// means time alone moves nothing.
+#[derive(Default)]
+pub struct Gate {
+    pub valid: bool,
+    pub valid_until: Option<i64>,
+    pub last_now: Option<i64>,
+}
+
+impl Gate {
+    /// Forgets the picture on screen.
+    pub const fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    /// Whether this pass can skip recording tokens. `valid` is only set
+    /// after recording, which also sets the deadline and last clock, so the
+    /// `None` arms cannot hold while `valid` does.
+    #[must_use]
+    pub fn window_open(&self, now: i64) -> bool {
+        self.valid
+            && self.last_now.is_none_or(|last| now >= last)
+            && self.valid_until.is_none_or(|until| now < until)
+    }
+}
+
+/// Stores `value` when it differs, and says whether it changed.
+pub fn sync<T: PartialEq + Clone>(
+    slot: &mut Option<T>,
+    value: Option<&T>,
+) -> bool {
+    if slot.as_ref() == value {
+        return false;
+    }
+    *slot = value.cloned();
+    true
+}
+/// The three values a cache keeps to remember the published timer list:
+/// the revision, the compared list, and the timers parsed out of it. The
+/// host may send no revision, leaving the reader to compare the list.
 pub struct PublishedCache<'a> {
     pub revision: &'a mut Option<i64>,
     pub state: &'a mut Option<Value>,

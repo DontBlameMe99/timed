@@ -115,19 +115,19 @@ impl Timer {
 
     #[must_use]
     pub fn ends_at_text(&self, ctx: &Context, clock: &Clock<'_>) -> String {
-        let format = if self.remaining_seconds(clock.now) >= DAY {
-            &*clock.date
-        } else {
-            &*clock.time
-        };
+        let format = self.ends_at_format(clock);
         self.ends_at.map_or_else(String::new, |end| {
             format_time(ctx, format, end.div_euclid(1_000))
         })
     }
 
     #[must_use]
-    pub fn fraction_step(&self, now: i64, steps: u16) -> u16 {
-        self.fraction_step_ms(self.remaining_ms(now), steps)
+    pub fn ends_at_format<'a>(&self, clock: &'a Clock<'_>) -> &'a str {
+        if self.remaining_seconds(clock.now) >= DAY {
+            &clock.date
+        } else {
+            &clock.time
+        }
     }
 
     #[must_use]
@@ -320,11 +320,7 @@ fn assign_text(slot: &mut String, value: &str) {
 
 fn assign_option(slot: &mut Option<String>, value: Option<&str>) {
     match (slot.as_mut(), value) {
-        (Some(current), Some(text)) if current == text => {}
-        (Some(current), Some(text)) => {
-            current.clear();
-            current.push_str(text);
-        }
+        (Some(current), Some(text)) => assign_text(current, text),
         (Some(_), None) => *slot = None,
         (None, Some(text)) => *slot = Some(text.to_owned()),
         (None, None) => {}

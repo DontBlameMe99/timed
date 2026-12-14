@@ -54,12 +54,7 @@ local sequence = 0
 local pending = {}
 local stream_started = false
 local handles = {}
-local timer_base_ms = 1000
 local timer_tick_ms = 1000
-local timer_last_now = nil
-local timers = {}
-local cancelled = {}
-local due_handles = {}
 local function apply_tick(ms)
   if ms < 16 then ms = 16 end
   if ms ~= timer_tick_ms then
@@ -67,78 +62,13 @@ local function apply_tick(ms)
     noctalia.setUpdateInterval(ms)
   end
 end
-local function schedule_timers()
-  local now = noctalia.nowMs() or 0
-  local next_ms = nil
-  for _, timer in pairs(timers) do
-    local remaining = timer.at - now
-    if remaining < 0 then remaining = 0 end
-    if next_ms == nil or remaining < next_ms then next_ms = remaining end
-  end
-  local target = timer_base_ms
-  if next_ms ~= nil and next_ms < target then target = next_ms end
-  apply_tick(target)
-end
-local function timer_tick()
-  local now = noctalia.nowMs() or 0
-  if timer_last_now == now then return end
-  timer_last_now = now
-  local due = {}
-  for handle, timer in pairs(timers) do
-    if now >= timer.at then
-      due[#due + 1] = { handle, timer.callback }
-      due_handles[handle] = true
-      if timer.every and timer.every > 0 then
-        local missed = math.floor((now - timer.at) / timer.every) + 1
-        timer.at = timer.at + missed * timer.every
-      else
-        timers[handle] = nil
-      end
-    end
-  end
-  table.sort(due, function(left, right) return left[1] < right[1] end)
-  for _, item in ipairs(due) do
-    if cancelled[item[1]] then
-      cancelled[item[1]] = nil
-    else
-      local ok, err = pcall(item[2])
-      if not ok then
-        noctalia.log("noctalia bridge: timer callback failed: " .. tostring(err))
-      end
-    end
-    due_handles[item[1]] = nil
-    cancelled[item[1]] = nil
-  end
-  schedule_timers()
-end
+
+
 local function timer_base(ms)
-  timer_base_ms = ms
-  schedule_timers()
+  apply_tick(ms)
 end
-local function timer_start(handle, ms, callback, every)
-  if type(ms) ~= "number" or ms % 1 ~= 0 or ms < 0
-      or ms > 9007199254740992 then
-    noctalia.log("noctalia bridge: invalid timer delay")
-    return
-  end
-  if type(callback) ~= "function" or (every and ms == 0) then
-    noctalia.log("noctalia bridge: invalid timer callback")
-    return
-  end
-  timers[handle] = {
-    at = (noctalia.nowMs() or 0) + ms,
-    every = every and ms or nil,
-    callback = callback,
-  }
-  schedule_timers()
-end
-local function timer_cancel(handle)
-  if due_handles[handle] then
-    cancelled[handle] = true
-  end
-  timers[handle] = nil
-  schedule_timers()
-end
+
+
 local function hexDecode(text)
   return (string.gsub(text or "", "%x%x", function(pair)
     return string.char(tonumber(pair, 16) or 0)
@@ -305,13 +235,8 @@ local handlers = {
   notify = function(op) noctalia.notify(op.title, op.body, op.options) end,
   notify_error = function(op) noctalia.notifyError(op.title, op.body, op.options) end,
   set_interval = function(op) timer_base(op.ms) end,
-  timer_start = function(op)
-    timer_start(op.handle, op.ms, materialize(op.callback), op.recurring == true)
-  end,
-  timer_cancel = function(op) timer_cancel(op.handle) end,
   state_set = function(op) noctalia.state.set(op.key, op.value) end,
   toggle_panel = function(op) noctalia.togglePanel(op.id) end,
-  open_settings = function(op) noctalia.openSettings() end,
   bar_text = function(op) barWidget.setText(op.text) end,
   bar_color = function(op) barWidget.setColor(op.role) end,
   bar_visible = function(op) barWidget.setVisible(op.visible) end,
@@ -321,14 +246,7 @@ local handlers = {
   end,
   bar_render = function(op) barWidget.render(render_node(op.tree)) end,
   panel_render = function(op) panel.render(render_node(op.tree)) end,
-  desktop_widget_render = function(op)
-    desktopWidget.render(render_node(op.tree))
-  end,
   launcher_results = function(op) launcher.setResults(op.text, op.rows) end,
-  layer_show = function(op) noctalia.layer.show(op.id) end,
-  layer_hide = function(op) noctalia.layer.hide(op.id) end,
-  layer_render = function(op) layer.render(render_node(op.tree)) end,
-  layer_configure = function(op) noctalia.layer.configure(op.id, op.props) end,
   remove_file = function(op) noctalia.removeFile(op.path) end,
   host_call = function(op)
     if op.root == "__noctalia_rs" and op.path[1] == "httpStreamStop" then
@@ -428,14 +346,6 @@ local function onLine(line)
     return
   end
   if message.control == "ready" then
-    if boot ~= nil and boot ~= message.boot then
-      -- The helper restart restarts its timer ids from 1, so stale local
-      -- timers could replace or suppress the new ones.
-      timers = {}
-      cancelled = {}
-      due_handles = {}
-      apply_tick(timer_base_ms)
-    end
     boot = message.boot
     REQUEST_DIR = message.spool or SPOOL_DIR
     flushPending()
@@ -483,7 +393,6 @@ local function startStream()
 end
 
 function M.call(event, payload)
-  timer_tick(false)
   if not boot then startStream() end
   table.insert(pending, {
     entry = M.entry,

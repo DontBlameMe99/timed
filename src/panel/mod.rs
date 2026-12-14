@@ -11,7 +11,7 @@ use serde_json::Value;
 use self::controls::{action, footer};
 use self::rows::{RowTexts, View, body, collect_rows, header};
 use crate::duration;
-use crate::redraw::PublishedCache;
+use crate::redraw::{Gate, PublishedCache};
 use crate::sync::lock;
 use crate::timer::{COLORS_KEY, Clock, Timer};
 use crate::urgency::{self, Colors, State};
@@ -34,22 +34,18 @@ struct Panel {
 
 #[derive(Default)]
 struct PanelMemo {
-    valid: bool,
     state: Option<Value>,
     revision: Option<i64>,
     colors: Option<Arc<Colors>>,
     time_format: Option<String>,
     date_format: Option<String>,
-    input_key: i64,
+    input_key: Option<i64>,
     error: Option<String>,
     timers: Vec<Timer>,
     row_tokens: Vec<(u64, u64)>,
     deadlines: Vec<i64>,
-    scratch_tokens: Vec<(u64, u64)>,
-    scratch_deadlines: Vec<i64>,
     texts: RowTexts,
-    valid_until: Option<i64>,
-    last_now: Option<i64>,
+    gate: Gate,
 }
 
 static PANEL: LazyLock<Mutex<Panel>> =
@@ -66,46 +62,38 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
         .follow(ctx)
     };
     if !panel.open {
-        panel.memo.valid = false;
+        panel.memo.gate.invalidate();
         return false;
     }
     let forced = ctx.event != "render";
     let display_changed = sync_display_inputs(panel, view);
     if forced || state_changed || display_changed {
-        panel.memo.valid = false;
+        panel.memo.gate.invalidate();
     }
-    let window_open = panel
-        .memo
-        .last_now
-        .is_none_or(|last| view.clock.now >= last)
-        && panel
-            .memo
-            .valid_until
-            .is_some_and(|until| view.clock.now < until);
-    if panel.memo.valid && window_open {
+    if panel.memo.gate.window_open(view.clock.now) {
         return true;
     }
 
     let now = view.clock.now;
-    let monotonic = panel.memo.last_now.is_none_or(|last| now >= last);
-    if panel.memo.valid && monotonic && rows_aligned(panel) {
+    let monotonic = panel.memo.gate.last_now.is_none_or(|last| now >= last);
+    if panel.memo.gate.valid && monotonic && rows_aligned(panel) {
         // The nearest recorded change has arrived. Only the rows that were
         // due can draw differently, so only they are recomputed; the rest
         // still draw what the tokens on record say.
-        let unchanged = due_rows_unchanged(panel, view);
-        panel.memo.valid = true;
+        let unchanged = !refresh_rows(panel, view, true);
+        panel.memo.gate.valid = true;
         return unchanged;
     }
 
     // A forced pass, a backward clock, or unaligned caches record every row
     // and compare against the tokens on record, then keep the new ones so
     // the next pass compares against what this one drew.
-    let was_valid = panel.memo.valid;
-    let changed = record_all(panel, view);
+    let was_valid = panel.memo.gate.valid;
+    let changed = refresh_rows(panel, view, false);
     if was_valid && !changed {
         return true;
     }
-    panel.memo.valid = true;
+    panel.memo.gate.valid = true;
     false
 }
 
@@ -118,7 +106,6 @@ const fn rows_aligned(panel: &Panel) -> bool {
 fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     let clock = view.clock;
     let memo = &mut panel.memo;
-
     let colors_changed = !memo
         .colors
         .as_ref()
@@ -127,76 +114,63 @@ fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     if colors_changed {
         memo.colors = Some(Arc::clone(view.colors));
     }
-    let formats_changed = memo.time_format.as_deref() != Some(&*clock.time)
-        || memo.date_format.as_deref() != Some(&*clock.date);
+    let formats_changed = memo.time_format.as_deref()
+        != Some(clock.time.as_ref())
+        || memo.date_format.as_deref() != Some(clock.date.as_ref());
     if formats_changed {
         memo.time_format = Some(clock.time.clone().into_owned());
         memo.date_format = Some(clock.date.clone().into_owned());
     }
     let controls_changed =
-        memo.input_key != panel.input_key || memo.error != panel.error;
+        memo.input_key != Some(panel.input_key) || memo.error != panel.error;
     if controls_changed {
-        memo.input_key = panel.input_key;
+        memo.input_key = Some(panel.input_key);
         memo.error.clone_from(&panel.error);
     }
 
     colors_changed || formats_changed || controls_changed
 }
 
-fn record_all(panel: &mut Panel, view: &View<'_>) -> bool {
+/// Refreshes row tokens and deadlines, saying whether any row draws
+/// differently. With `due_only` only due rows recompute (the caller checked
+/// the caches line up). A grown token slot starts at `(0, 0)`, which no
+/// real token equals.
+fn refresh_rows(panel: &mut Panel, view: &View<'_>, due_only: bool) -> bool {
     let now = view.clock.now;
     let use_urgency = view.colors.use_urgency;
     let memo = &mut panel.memo;
-    memo.scratch_tokens.clear();
-    memo.scratch_deadlines.clear();
-    let mut earliest = i64::MAX;
-    for timer in &memo.timers {
-        let (step_token, detailed, delay) = row_values(timer, now, use_urgency);
-        memo.scratch_tokens.push((step_token, detailed));
-        let deadline = delay.map_or(i64::MAX, |next| now.saturating_add(next));
-        earliest = earliest.min(deadline);
-        memo.scratch_deadlines.push(deadline);
-    }
-    let changed = memo.scratch_tokens != memo.row_tokens;
-    mem::swap(&mut memo.scratch_tokens, &mut memo.row_tokens);
-    mem::swap(&mut memo.scratch_deadlines, &mut memo.deadlines);
-    memo.valid_until = Some(earliest);
-    memo.last_now = Some(now);
-    changed
-}
-
-/// Recomputes only the rows whose deadline has arrived, refreshing their
-/// tokens and deadlines either way, and says whether every row still draws
-/// what the tokens on record say.
-fn due_rows_unchanged(panel: &mut Panel, view: &View<'_>) -> bool {
-    let now = view.clock.now;
-    let use_urgency = view.colors.use_urgency;
-    let mut unchanged = true;
-    let mut earliest = i64::MAX;
-    for ((timer, tokens), deadline) in panel
-        .memo
+    let mut changed = memo.row_tokens.len() != memo.timers.len();
+    memo.row_tokens.resize(memo.timers.len(), (0, 0));
+    memo.deadlines.resize(memo.timers.len(), i64::MAX);
+    for ((timer, tokens), deadline) in memo
         .timers
         .iter()
-        .zip(panel.memo.row_tokens.iter_mut())
-        .zip(panel.memo.deadlines.iter_mut())
+        .zip(memo.row_tokens.iter_mut())
+        .zip(memo.deadlines.iter_mut())
     {
-        if *deadline > now {
-            earliest = earliest.min(*deadline);
+        if due_only && *deadline > now {
             continue;
         }
         let (step_token, detailed, delay) = row_values(timer, now, use_urgency);
         if *tokens != (step_token, detailed) {
-            unchanged = false;
+            changed = true;
         }
         *tokens = (step_token, detailed);
         *deadline = delay.map_or(i64::MAX, |next| now.saturating_add(next));
-        earliest = earliest.min(*deadline);
     }
-    panel.memo.valid_until = Some(earliest);
-    panel.memo.last_now = Some(now);
-    unchanged
+    memo.gate.valid_until = Some(memo.deadline_min());
+    memo.gate.last_now = Some(now);
+    changed
 }
 
+impl PanelMemo {
+    fn deadline_min(&self) -> i64 {
+        self.deadlines.iter().min().copied().unwrap_or(i64::MAX)
+    }
+}
+
+/// Tokens for one row: progress step with urgency state, remaining time
+/// text, and the delay until either changes.
 fn row_values(
     timer: &Timer,
     now: i64,

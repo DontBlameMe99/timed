@@ -24,6 +24,9 @@ fn live_timers(timers: &[Timer], now: i64) -> bool {
         .any(|timer| !timer.paused && timer.remaining_ms(now) > 0)
 }
 
+/// The raw delay until anything drawn can move, from the recorded flip
+/// instant narrowed by the nearest timer's ring step and urgency
+/// threshold. `None` when no timer is live.
 #[expect(
     clippy::too_many_arguments,
     reason = "the earliest flip, timer list, display settings, clock, and render mode"
@@ -38,22 +41,8 @@ pub(super) fn raw_delay_from_earliest(
     if !live_timers(timers, now) {
         return None;
     }
-    let delay =
+    let mut delay =
         earliest_flip.map_or(HIDDEN_INTERVAL_MS, |at| at.saturating_sub(now));
-    Some(nearest_delay(delay, timers, config, now, fallback))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the delay so far, timer list, display settings, clock, and render mode"
-)]
-fn nearest_delay(
-    mut delay: i64,
-    timers: &[Timer],
-    config: &Config,
-    now: i64,
-    fallback: bool,
-) -> i64 {
     if let Some(nearest) = timers.first() {
         let remaining = nearest.remaining_ms(now);
         if config.colors.use_urgency
@@ -71,7 +60,7 @@ fn nearest_delay(
             delay = delay.min(next);
         }
     }
-    delay
+    Some(delay)
 }
 
 pub(super) fn select_interval(raw: Option<i64>) -> i64 {

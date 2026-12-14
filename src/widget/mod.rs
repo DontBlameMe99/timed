@@ -27,7 +27,7 @@ const PANEL_ID: &str = "dontblameme/timed:panel";
 )]
 struct Widget {
     path: Option<PathBuf>,
-    published: urgency::Published,
+    published_colors: Option<urgency::Colors>,
     ring: Option<Picture>,
     image_set: bool,
     fallback: bool,

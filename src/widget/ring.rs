@@ -36,7 +36,9 @@ impl Ring<'_> {
         let step = self
             .timer
             .filter(|timer| timer.seconds > 0)
-            .map_or(RING_STEPS, |timer| timer.fraction_step(now, RING_STEPS));
+            .map_or(RING_STEPS, |timer| {
+                timer.fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
+            });
         let count = self.show_count.then_some(self.count.min(10));
         (
             color(ctx, role, ARC_FALLBACK),

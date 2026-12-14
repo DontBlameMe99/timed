@@ -30,30 +30,16 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         }
     };
     let parsed = serde_json::from_str::<Value>(&contents).ok();
-    let Some(saved) = parsed
-        .as_ref()
-        .and_then(|value| value.get("timers"))
-        .and_then(Value::as_array)
-    else {
+    let Some(saved) = parsed.as_ref().and_then(timers_array) else {
         backup_corrupt(ctx, ops);
         return;
     };
     let now = ctx.now_ms;
-    let max_ms = MAX_SECONDS.saturating_mul(1_000);
     let mut seen: HashSet<String> = HashSet::new();
     service.timers = saved
         .iter()
-        .filter_map(normalize)
-        .filter(|timer| {
-            let within = if timer.paused {
-                timer.paused_ms.is_some_and(|left| left <= max_ms)
-            } else {
-                timer
-                    .ends_at
-                    .is_some_and(|end| end.saturating_sub(now) <= max_ms)
-            };
-            within && seen.insert(timer.id.clone())
-        })
+        .filter_map(|value| normalize_at(value, Some(now)))
+        .filter(|timer| seen.insert(timer.id.clone()))
         .collect();
     sort(&mut service.timers);
     service.saved = Some(contents);
@@ -94,12 +80,15 @@ fn backup_if_corrupt(ctx: &Context, ops: &mut Vec<Op>) -> bool {
     !corrupt || backup_corrupt(ctx, ops)
 }
 
+fn timers_array(value: &Value) -> Option<&Vec<Value>> {
+    value.get("timers").and_then(Value::as_array)
+}
+
 fn has_timers_array(contents: &str) -> bool {
     serde_json::from_str::<Value>(contents)
         .ok()
         .as_ref()
-        .and_then(|value| value.get("timers"))
-        .and_then(Value::as_array)
+        .and_then(timers_array)
         .is_some()
 }
 
@@ -113,7 +102,14 @@ pub(super) fn trim(service: &mut Service, ops: &mut Vec<Op>) {
     )));
 }
 
+#[cfg(test)]
 fn normalize(saved: &Value) -> Option<Timer> {
+    normalize_at(saved, None)
+}
+
+/// `normalize` with a clock: a running entry ending more than the maximum
+/// duration past `now` is also rejected.
+fn normalize_at(saved: &Value, now: Option<i64>) -> Option<Timer> {
     let id = saved.get("id")?.as_str()?.to_owned();
     if id.is_empty() {
         return None;
@@ -139,7 +135,14 @@ fn normalize(saved: &Value) -> Option<Timer> {
         }
         timer.paused_ms = Some(remaining.max(0));
     } else {
-        timer.ends_at = Some(saved.get("endsAt")?.as_i64()?);
+        let end = saved.get("endsAt")?.as_i64()?;
+        let too_far = now.is_some_and(|at| {
+            end.saturating_sub(at) > MAX_SECONDS.saturating_mul(1_000)
+        });
+        if too_far {
+            return None;
+        }
+        timer.ends_at = Some(end);
     }
     Some(timer)
 }

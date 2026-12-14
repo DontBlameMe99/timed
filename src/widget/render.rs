@@ -13,7 +13,7 @@ use super::schedule::{
     HIDDEN_INTERVAL_MS, raw_delay_from_earliest, select_interval, set_interval,
 };
 use crate::duration;
-use crate::timer::Timer;
+use crate::timer::{COLORS_KEY, Timer};
 use crate::urgency::State;
 
 pub(super) fn render(ctx: &Context, widget: &mut Widget) -> Vec<Op> {
@@ -40,8 +40,9 @@ fn render_timers(
 ) -> Vec<Op> {
     let mut ops = Vec::with_capacity(6);
 
-    if let Some(op) = widget.published.update(&config.colors) {
-        ops.push(op);
+    if widget.published_colors.as_ref() != Some(&config.colors) {
+        widget.published_colors = Some(config.colors.clone());
+        ops.push(Op::state(COLORS_KEY, config.colors.value()));
     }
 
     if hidden_idle(widget, timers, config, &mut ops) {
@@ -74,7 +75,7 @@ fn render_timers(
         now,
         widget.fallback && !widget.ring_failed,
     );
-    widget.memo.valid_until = raw.map(|delay| now.saturating_add(delay));
+    widget.memo.gate.valid_until = raw.map(|delay| now.saturating_add(delay));
     set_interval(widget, select_interval(raw), &mut ops);
     ops
 }
@@ -93,7 +94,7 @@ fn hidden_idle(
         return false;
     }
     ops.push(Op::BarVisible { visible: false });
-    widget.memo.valid_until = None;
+    widget.memo.gate.valid_until = None;
     set_interval(widget, HIDDEN_INTERVAL_MS, ops);
     true
 }

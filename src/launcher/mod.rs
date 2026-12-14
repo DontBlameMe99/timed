@@ -1,6 +1,6 @@
 mod rows;
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use noctalia_rs::{Context, Op, Result};
 use serde_json::{Value, json};
@@ -11,6 +11,9 @@ use crate::timer;
 
 use self::rows::{RowCache, rows, start_row_from};
 
+/// The `/timer` provider's own state: its suppression flag, which drops the
+/// redraw a command causes, and the rows the last query listed.
+#[derive(Default)]
 struct Launcher {
     suppressed: bool,
     cache: Option<RowCache>,
@@ -18,16 +21,13 @@ struct Launcher {
 }
 
 impl Launcher {
-    const fn new() -> Self {
-        Self {
-            suppressed: false,
-            cache: None,
-            start_cache: None,
-        }
+    fn new() -> Self {
+        Self::default()
     }
 }
 
-static LAUNCHER: Mutex<Launcher> = Mutex::new(Launcher::new());
+static LAUNCHER: LazyLock<Mutex<Launcher>> =
+    LazyLock::new(|| Mutex::new(Launcher::new()));
 
 static GLOBAL_SUPPRESSED: Mutex<bool> = Mutex::new(false);
 

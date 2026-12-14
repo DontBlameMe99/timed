@@ -4,7 +4,6 @@ use super::Widget;
 use super::label::Config;
 use super::ring::RING_STEPS;
 use crate::timer::Timer;
-use crate::urgency;
 
 const MIN_INTERVAL_MS: i64 = 1_000;
 const IDLE_INTERVAL_MS: i64 = 60_000;
@@ -24,11 +23,18 @@ fn live_timers(timers: &[Timer], now: i64) -> bool {
         .any(|timer| !timer.paused && timer.remaining_ms(now) > 0)
 }
 
+/// The raw delay until anything drawn can move: the earliest flip instant
+/// a render cache already recorded, instead of recomputing every timer's
+/// next change, narrowed by the nearest timer's ring step and urgency
+/// threshold. The flip instant is absolute, so subtracting the clock
+/// gives the same delay the full recompute would find for the timers it
+/// covers. `None` when no timer is live, because then time alone moves
+/// nothing.
 #[expect(
     clippy::too_many_arguments,
     reason = "the earliest flip, timer list, display settings, clock, and render mode"
 )]
-pub(super) fn raw_delay_from_earliest(
+pub(super) fn raw_delay(
     earliest_flip: Option<i64>,
     timers: &[Timer],
     config: &Config,
@@ -38,48 +44,25 @@ pub(super) fn raw_delay_from_earliest(
     if !live_timers(timers, now) {
         return None;
     }
-    let delay =
+    let mut delay =
         earliest_flip.map_or(HIDDEN_INTERVAL_MS, |at| at.saturating_sub(now));
-    Some(nearest_delay(delay, timers, config, now, fallback))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the delay so far, timer list, display settings, clock, and render mode"
-)]
-fn nearest_delay(
-    mut delay: i64,
-    timers: &[Timer],
-    config: &Config,
-    now: i64,
-    fallback: bool,
-) -> i64 {
     if let Some(nearest) = timers.first() {
-        let remaining = nearest.remaining_ms(now);
-        if config.colors.use_urgency
-            && let Some(next) =
-                urgency::next_threshold_change_ms(nearest, remaining)
-        {
-            delay = delay.min(next);
-        }
-        if config.show_progress
-            && !fallback
-            && let Some(next) =
-                nearest.next_fraction_step_ms(remaining, RING_STEPS)
-        {
+        let steps = (config.show_progress && !fallback).then_some(RING_STEPS);
+        if let Some(next) = nearest.next_step_ms(
+            nearest.remaining_ms(now),
+            steps,
+            config.colors.use_urgency,
+        ) {
             delay = delay.min(next);
         }
     }
-    delay
+    Some(delay)
 }
 
 pub(super) fn select_interval(raw: Option<i64>) -> i64 {
     raw.map_or(IDLE_INTERVAL_MS, |delay| {
         delay.clamp(MIN_INTERVAL_MS, HIDDEN_INTERVAL_MS)
     })
-}
-pub(super) fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
-    timer.next_fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
 }
 #[cfg(test)]
 mod tests {

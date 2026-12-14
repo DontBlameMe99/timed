@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::duration::DAY;
 use crate::i18n::tr;
 use crate::math::quotient;
+use crate::urgency;
 
 pub use self::clock::{Clock, format_time};
 pub(crate) use self::commands::{saved_last_commands, seed_sequence};
@@ -158,6 +159,27 @@ impl Timer {
             total_steps.saturating_mul(2),
         );
         (boundary < remaining).then_some(remaining.saturating_sub(boundary))
+    }
+    /// Milliseconds until the drawn progress step or the urgency color
+    /// next changes, whichever comes first. `steps` is the quantization
+    /// the caller draws with, or `None` when it draws no progress step.
+    #[must_use]
+    pub(crate) fn next_step_ms(
+        &self,
+        remaining: i64,
+        steps: Option<u16>,
+        use_urgency: bool,
+    ) -> Option<i64> {
+        let step = steps
+            .and_then(|steps| self.next_fraction_step_ms(remaining, steps));
+        let urgent = use_urgency
+            .then(|| urgency::next_threshold_change_ms(self, remaining))
+            .flatten();
+        match (step, urgent) {
+            (Some(step), Some(urgent)) => Some(step.min(urgent)),
+            (Some(step), None) => Some(step),
+            (None, urgent) => urgent,
+        }
     }
 
     #[must_use]

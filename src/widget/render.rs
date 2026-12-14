@@ -10,7 +10,7 @@ use super::label::{
 use super::memo::memo_hit;
 use super::ring::Ring;
 use super::schedule::{
-    HIDDEN_INTERVAL_MS, raw_delay_from_earliest, select_interval, set_interval,
+    HIDDEN_INTERVAL_MS, raw_delay, select_interval, set_interval,
 };
 use crate::duration;
 use crate::timer::{COLORS_KEY, Timer};
@@ -68,22 +68,8 @@ fn render_timers(
     if let Some(value) = tooltip(ctx, widget, &Tooltip { timers, now }) {
         ops.push(Op::BarTooltip { value });
     }
-    let raw = raw_delay_for(widget, timers, config, now);
-    widget.memo.valid_until = raw.map(|delay| now.saturating_add(delay));
-    set_interval(widget, select_interval(raw), &mut ops);
-    ops
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the widget, timer list, settings, and clock a delay reads"
-)]
-fn raw_delay_for(
-    widget: &Widget,
-    timers: &[Timer],
-    config: &Config,
-    now: i64,
-) -> Option<i64> {
+    // The memo pass always aligns the flips with the timers before a miss
+    // reaches this render, so the earliest flip is the loop result.
     let earliest = widget
         .memo
         .flips
@@ -91,7 +77,10 @@ fn raw_delay_for(
         .map(|flip| flip.at)
         .min()
         .filter(|at| *at != i64::MAX);
-    raw_delay_from_earliest(earliest, timers, config, now, widget.fallback)
+    let raw = raw_delay(earliest, timers, config, now, widget.fallback);
+    widget.memo.valid_until = raw.map(|delay| now.saturating_add(delay));
+    set_interval(widget, select_interval(raw), &mut ops);
+    ops
 }
 #[expect(
     clippy::too_many_arguments,

@@ -4,11 +4,10 @@ use serde_json::Value;
 use super::Widget;
 use super::label::Config;
 use super::ring::RING_STEPS;
-use super::schedule::next_ring_change_ms;
 use crate::duration;
 use crate::redraw::{PublishedCache, Redraw};
 use crate::timer::Timer;
-use crate::urgency::{self, State};
+use crate::urgency::State;
 #[derive(Default)]
 pub(super) struct Memo {
     valid: bool,
@@ -222,22 +221,11 @@ fn deadline_from(memo: &Memo, pass: &TokenPass) -> Option<i64> {
         .filter(|at| *at != i64::MAX);
     if let Some(nearest) = memo.timers.first() {
         let now = pass.now;
-        let ring = if pass.show_ring {
-            next_ring_change_ms(nearest, now)
-                .map(|delay| now.saturating_add(delay))
-        } else {
-            None
-        };
-        let threshold = if pass.use_urgency {
-            urgency::next_threshold_change_ms(
-                nearest,
-                nearest.remaining_ms(now),
-            )
-            .map(|delay| now.saturating_add(delay))
-        } else {
-            None
-        };
-        deadline = [deadline, ring, threshold].into_iter().flatten().min();
+        let steps = pass.show_ring.then_some(RING_STEPS);
+        let next = nearest
+            .next_step_ms(nearest.remaining_ms(now), steps, pass.use_urgency)
+            .map(|delay| now.saturating_add(delay));
+        deadline = [deadline, next].into_iter().flatten().min();
     }
     deadline
 }

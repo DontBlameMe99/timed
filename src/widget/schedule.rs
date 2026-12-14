@@ -24,13 +24,9 @@ fn live_timers(timers: &[Timer], now: i64) -> bool {
         .any(|timer| !timer.paused && timer.remaining_ms(now) > 0)
 }
 
-/// The raw delay until anything drawn can move: the earliest flip instant
-/// a render cache already recorded, instead of recomputing every timer's
-/// next change, narrowed by the nearest timer's ring step and urgency
-/// threshold. The flip instant is absolute, so subtracting the clock
-/// gives the same delay the full recompute would find for the timers it
-/// covers. `None` when no timer is live, because then time alone moves
-/// nothing.
+/// The raw delay until anything drawn can move, from the recorded flip
+/// instant narrowed by the nearest timer's ring step and urgency
+/// threshold. `None` when no timer is live.
 #[expect(
     clippy::too_many_arguments,
     reason = "the earliest flip, timer list, display settings, clock, and render mode"

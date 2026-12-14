@@ -103,9 +103,8 @@ pub struct Colors {
     pub use_urgency: bool,
 }
 
-/// The four color roles, in `Colors` field order: the widget config key,
-/// the saved-value key, and the fallback role. One table drives both
-/// constructors, so the keys and fallbacks cannot drift apart.
+/// The four color roles in `Colors` field order. One table drives both
+/// constructors, so keys and fallbacks cannot drift apart.
 const ROLES: [(&str, &str, &str); 4] = [
     ("safe_color", "safe", "tertiary"),
     ("warning_color", "warning", "secondary"),

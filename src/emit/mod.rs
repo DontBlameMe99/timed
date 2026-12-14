@@ -84,14 +84,11 @@ fn entry_id<'a>(
         })
 }
 
-/// One entry-check row: partial name, its source, the branch prefix the
-/// partial spells before the entry id, the id, and the kind name the
-/// error reports.
+/// One entry-check row: partial name, prefix, entry id, and the kind the error names.
 type BranchRow<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
 
-/// Fails on the first row whose partial does not contain the branch
-/// needle `prefix` and the quoted entry id, naming the partial, the
-/// entry kind, and the id.
+/// Fails on the first row whose partial lacks the branch needle, naming
+/// the partial, the kind, and the id.
 fn check_branches(rows: &[BranchRow<'_>]) -> io::Result<()> {
     for &(partial, source, prefix, id, what) in rows {
         if !source.contains(&format!("{prefix}\"{id}\"")) {
@@ -102,12 +99,10 @@ fn check_branches(rows: &[BranchRow<'_>]) -> io::Result<()> {
     }
     Ok(())
 }
-/// Both bridge partials branch on entry ids by kind, and both are written
-/// by hand. A manifest rename that misses one silently drops the bar
-/// fields, the widget's colors and font, or the shell time formats, so
-/// `emit` refuses to start on a disagreement. The prefixed launcher draws
-/// action rows with those formats and must branch; the global launcher
-/// only draws the start row and stays on the empty branch by design.
+/// Both bridge partials branch on entry ids by kind and are written by
+/// hand, so a manifest rename that misses one silently drops fields: emit
+/// refuses to start on a disagreement. The global launcher stays on the
+/// empty branch by design.
 fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
     let widget = entry_id(plugin, "widget", |entry| {
         matches!(entry.kind, EntryKind::Widget)
@@ -126,9 +121,7 @@ fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
                 .and_then(|config| config.include_in_global_search)
                 != Some(true)
     })?;
-    // Each row: partial name, its source, the branch prefix the partial
-    // spells before the entry id, the id, and the kind name the error
-    // reports. Checked in table order, widget rows first.
+    // Checked in table order, widget rows first.
     check_branches(&[
         (
             "src/emit/luau/snapshot.lua",
@@ -185,17 +178,9 @@ fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
     Ok(())
 }
 
-/// Trims the generated bridge down to the parts the plugin reads.
-///
-/// Assertive steps error when the function or anchor they replace is
-/// gone: the table swaps, the function swaps, and the setup and
-/// state-text installs. Those anchors are structure the plugin needs,
-/// so an upstream rename names the step instead of shipping a bridge
-/// that fails at runtime. The silent replaces only tidy text and no-op
-/// when the text is already absent, which lets them stay after the
-/// generator stops emitting the code they clean up. `prune_panel` keeps
-/// one closing check, which errors if the panel would still tick while
-/// closed.
+/// Trims the generated bridge to the parts the plugin reads. Assertive
+/// swaps error when their anchor is gone, so an upstream rename names the
+/// step. Silent replaces only tidy text and no-op when absent.
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
     replace_block(&mut bridge, "local COLOR_ROLES = {", "\n}\n", USED_COLORS)?;
@@ -248,14 +233,10 @@ fn prune_bridge(source: &str) -> io::Result<String> {
     Ok(bridge)
 }
 
-/// Drops the bridge timer scheduler and the op handlers Timed never
-/// emits (`timer_start`, `timer_cancel`, `open_settings`,
-/// `desktop_widget_render`, `layer_*`): Timed sets one interval with
-/// `set_interval` and never starts bridge timers, so the scheduler and
-/// its tables are unreachable. `timer_base` collapses to `apply_tick`,
-/// which was its no-timers case. The function swaps assert; the
-/// declaration, handler, and call-site removals are silent replaces
-/// that no-op if the generator stops emitting them.
+/// Drops the bridge timer scheduler and the op handlers Timed never emits
+/// (`timer_start`, `timer_cancel`, `open_settings`, `desktop_widget_render`,
+/// `layer_*`). Timed sets one interval and never starts bridge timers.
+/// Function swaps assert; the rest are silent replaces.
 fn drop_timer_scheduler(bridge: &mut String) -> io::Result<()> {
     for (marker, replacement) in [
         ("local function schedule_timers()", ""),

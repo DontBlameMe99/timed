@@ -131,15 +131,10 @@ fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     colors_changed || formats_changed || controls_changed
 }
 
-/// Refreshes row tokens and deadlines against what the rows would draw
-/// now, and says whether any row draws differently. With `due_only`,
-/// only rows whose deadline has arrived are recomputed (the caller has
-/// checked the caches still line up with the timer list); otherwise
-/// every row is. Either way the refreshed tokens and deadlines are
-/// kept, and the window moves to the nearest deadline. A token slot
-/// grown by the resize starts at `(0, 0)`, which no real row token
-/// equals: the detailed token is at least the years-tier base in
-/// `duration::schedule`.
+/// Refreshes row tokens and deadlines, saying whether any row draws
+/// differently. With `due_only` only due rows recompute (the caller checked
+/// the caches line up). A grown token slot starts at `(0, 0)`, which no
+/// real token equals.
 fn refresh_rows(panel: &mut Panel, view: &View<'_>, due_only: bool) -> bool {
     let now = view.clock.now;
     let use_urgency = view.colors.use_urgency;
@@ -174,9 +169,8 @@ impl PanelMemo {
     }
 }
 
-/// The two numbers that decide whether this row draws differently, and the
-/// milliseconds until it next does: the progress step with the urgency
-/// state above it, and the remaining time text.
+/// Tokens for one row: progress step with urgency state, remaining time
+/// text, and the delay until either changes.
 fn row_values(
     timer: &Timer,
     now: i64,

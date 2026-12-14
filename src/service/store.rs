@@ -107,9 +107,8 @@ fn normalize(saved: &Value) -> Option<Timer> {
     normalize_at(saved, None)
 }
 
-/// `normalize` with a clock: a running entry whose end time is more than
-/// the maximum duration past `now` is also rejected, so an overflowing
-/// saved end time cannot resurrect as a far-future timer.
+/// `normalize` with a clock: a running entry ending more than the maximum
+/// duration past `now` is also rejected.
 fn normalize_at(saved: &Value, now: Option<i64>) -> Option<Timer> {
     let id = saved.get("id")?.as_str()?.to_owned();
     if id.is_empty() {

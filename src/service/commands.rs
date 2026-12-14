@@ -175,7 +175,9 @@ fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
     match value {
         Value::String(text) => Some(Cow::Borrowed(text.as_str())),
         Value::Number(number) => Some(Cow::Owned(number.to_string())),
-        Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => None,
+        Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
+            None
+        }
     }
 }
 

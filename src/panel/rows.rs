@@ -188,7 +188,6 @@ fn subtitle_key(timer: &Timer, clock: &Clock) -> SubtitleKey {
     }
 }
 
-
 pub(super) fn header(ctx: &Context, count: usize) -> ui::UiNode {
     let mut children = vec![ui::row(
         Props::new().int("gap", 8).text("align", "center"),

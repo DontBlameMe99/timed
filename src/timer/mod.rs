@@ -102,13 +102,11 @@ impl Timer {
     #[must_use]
     pub fn ends_at_format<'a>(&self, clock: &'a Clock<'_>) -> &'a str {
         if self.remaining_seconds(clock.now) >= DAY {
-            &*clock.date
+            &clock.date
         } else {
-            &*clock.time
+            &clock.time
         }
     }
-
-
 
     #[must_use]
     pub(crate) fn fraction_step_ms(&self, remaining: i64, steps: u16) -> u16 {
@@ -180,9 +178,9 @@ impl Timer {
             .then(|| urgency::next_threshold_change_ms(self, remaining))
             .flatten();
         match (step, urgent) {
-            (Some(step), Some(urgent)) => Some(step.min(urgent)),
-            (Some(step), None) => Some(step),
-            (None, urgent) => urgent,
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (Some(left), None) => Some(left),
+            (None, right) => right,
         }
     }
 

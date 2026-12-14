@@ -121,7 +121,8 @@ fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     if colors_changed {
         memo.colors = Some(Arc::clone(view.colors));
     }
-    let formats_changed = memo.time_format.as_deref() != Some(clock.time.as_ref())
+    let formats_changed = memo.time_format.as_deref()
+        != Some(clock.time.as_ref())
         || memo.date_format.as_deref() != Some(clock.date.as_ref());
     if formats_changed {
         memo.time_format = Some(clock.time.clone().into_owned());

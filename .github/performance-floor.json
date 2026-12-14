@@ -238,13 +238,13 @@
     "widget_redraw/50": {
       "batch": 100,
       "budget_us": 120.0,
-      "median_us": 10.090539999999999,
+      "median_us": 9.921750000000001,
       "method": 1,
       "samples": 200,
-      "sha": "801b0ad7a7516239a57391f03fb97f5afa66579c",
-      "updated_at": "2026-12-13T15:07:56.673510+00:00",
+      "sha": "79c1eb8e0969c8d85179244640e2aee64ae3b816",
+      "updated_at": "2026-12-14T03:24:02.477888+00:00",
       "warmup": 50,
-      "worst_median_us": 10.421330000000001
+      "worst_median_us": 10.55635
     },
     "widget_tick/0": {
       "batch": 100,
@@ -280,7 +280,7 @@
       "worst_median_us": 7.771129999999999
     }
   },
-  "sha": "3efb04d02454aac2ac4e91f5adbefde7e342880f",
+  "sha": "79c1eb8e0969c8d85179244640e2aee64ae3b816",
   "version": 1,
   "workload_hash": "b45a6fb011994cc9035aa9f76a379fdc9c07e415de06c3de3b87dc294298fbe8"
 }

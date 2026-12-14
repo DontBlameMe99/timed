@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn memo_skips_an_identical_render_and_wakes_on_state_change() {
+    fn memo_skips_repaints_on_change_and_when_the_clock_moves_backward() {
         let now: i64 = 1_800_000_000_000;
         let timers = |label: &str| {
             json!({ "timers": [{
@@ -440,7 +440,7 @@ mod tests {
         assert!(drew_panel(&render(&context, &mut panel)));
         assert!(render(&context, &mut panel).is_empty());
 
-        let mut changed_host = host;
+        let mut changed_host = host.clone();
         changed_host["timed_state_version"] = json!(1);
         let changed = test_context::context(
             "render",
@@ -449,6 +449,33 @@ mod tests {
             changed_host,
         );
         assert!(drew_panel(&render(&changed, &mut panel)));
+
+        let state = json!({ "timers": [{
+            "id": "one",
+            "seconds": 120,
+            "label": "2m",
+            "paused": false,
+            "endsAt": now + 120_000
+        }] });
+        let mut panel = Panel::new();
+        panel.open = true;
+        panel.input_key = 1;
+        let first = test_context::context(
+            "render",
+            json!({}),
+            state.clone(),
+            host.clone(),
+        );
+        let ops = render(&first, &mut panel);
+        assert!(shows(&ops, "2m"));
+
+        let mut later = test_context::context("render", json!({}), state, host);
+        later.now_ms = now.saturating_add(61_000);
+        let ops = render(&later, &mut panel);
+        assert!(shows(&ops, "1m"));
+
+        let ops = render(&first, &mut panel);
+        assert!(shows(&ops, "2m"));
     }
     #[test]
     fn memo_wakes_when_the_end_time_switches_to_a_date() {
@@ -495,7 +522,6 @@ mod tests {
         assert_ne!(row_token(7, 1, true), row_token(8, 1, true));
         assert_ne!(row_token(7, 1, true), row_token(7, 2, true));
     }
-
     #[test]
     fn row_deadline_reaches_the_next_step_when_the_text_never_changes() {
         let timer = Timer {
@@ -507,49 +533,11 @@ mod tests {
             ends_at: Some(60_000),
             paused_ms: None,
         };
-        // Sixty seconds reads as the one-minute text at every smaller
-        // remaining, so the detailed change is None and the step deadline
-        // must survive beside it instead of dropping to no deadline.
         let step = timer.fraction_step_ms(60_000, PANEL_STEPS);
         let next = next_row_change_ms(&timer, 60_000, step, true);
         assert!(
             matches!(next, Some(delay) if (1..=150).contains(&delay)),
             "next change {next:?}"
         );
-    }
-    #[test]
-    fn memo_repaints_when_the_clock_moves_backward() {
-        let now: i64 = 1_800_000_000_000;
-        let state = json!({ "timers": [{
-            "id": "one",
-            "seconds": 120,
-            "label": "2m",
-            "paused": false,
-            "endsAt": now + 120_000
-        }] });
-        let host = host(now);
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.input_key = 1;
-        panel.colors = Some(Arc::new(Colors::from_value(Some(
-            &json!({ "useUrgency": true }),
-        ))));
-
-        let first = test_context::context(
-            "render",
-            json!({}),
-            state.clone(),
-            host.clone(),
-        );
-        let ops = render(&first, &mut panel);
-        assert!(shows(&ops, "2m"));
-
-        let mut later = test_context::context("render", json!({}), state, host);
-        later.now_ms = now.saturating_add(61_000);
-        let ops = render(&later, &mut panel);
-        assert!(shows(&ops, "1m"));
-
-        let ops = render(&first, &mut panel);
-        assert!(shows(&ops, "2m"));
     }
 }

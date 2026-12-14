@@ -396,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn truncated_file_is_backed_up_and_starts_empty() {
+    fn load_backs_up_corrupt_files_and_salvages_valid_entries() {
         let truncated = "{\"timers\":[{\"id\":\"one\"";
         let (ctx, mut service, mut ops) = load_from(truncated, 123_456);
         assert_eq!(service.timers.len(), 0);
@@ -409,10 +409,7 @@ mod tests {
             "{\"timers\":[]}"
         );
         assert_eq!(fs::read_to_string(&backup).expect("backup"), truncated);
-    }
 
-    #[test]
-    fn file_without_timers_array_is_backed_up_and_starts_empty() {
         let contents = "{\"other\":[]}";
         let (ctx, service, _ops) = load_from(contents, 123_456);
         assert_eq!(service.timers.len(), 0);
@@ -421,10 +418,7 @@ mod tests {
             fs::read_to_string(backup_path(&ctx, 123_456)).expect("backup"),
             contents
         );
-    }
 
-    #[test]
-    fn duplicate_id_keeps_only_the_first_entry() {
         let contents = json!({
             "timers": [
                 { "id": "one", "seconds": 60, "label": "1m",
@@ -440,10 +434,7 @@ mod tests {
         assert_eq!(service.timers[0].ends_at, Some(61_000));
         assert!(state_path(&ctx).exists());
         assert!(!backup_path(&ctx, 1_000).exists());
-    }
 
-    #[test]
-    fn negative_remaining_clamps_to_zero() {
         let contents = json!({
             "timers": [
                 { "id": "one", "seconds": 60, "label": "1m",
@@ -456,10 +447,7 @@ mod tests {
         assert!(service.timers[0].paused);
         assert_eq!(service.timers[0].paused_ms, Some(0));
         assert!(!backup_path(&ctx, 1_000).exists());
-    }
 
-    #[test]
-    fn overflowing_ends_at_drops_only_that_entry() {
         let contents = json!({
             "timers": [
                 { "id": "bad", "seconds": 60, "label": "1m",

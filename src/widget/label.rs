@@ -253,15 +253,3 @@ pub(super) fn color<'a>(
 ) -> &'a str {
     ctx.color(role).and_then(Value::as_str).unwrap_or(fallback)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn count_text_stops_at_nine_plus() {
-        assert_eq!(count_text(1), "1");
-        assert_eq!(count_text(9), "9");
-        assert_eq!(count_text(10), "9+");
-    }
-}

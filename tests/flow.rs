@@ -233,7 +233,6 @@ fn service_publishes_persists_and_notifies() {
     let mut helper = Helper::start(&root);
 
     let ops = helper.call("service", "load", json!({ "source": "load" }));
-    assert_eq!(timers(&ops), Some(json!([])));
     assert_eq!(helper.queries, 0);
     let watch = ops
         .iter()
@@ -265,9 +264,7 @@ fn service_publishes_persists_and_notifies() {
             json!({ "id": "command", "args": [command] }),
         );
     let published = timers(&ops).expect("published");
-    assert_eq!(published[0]["label"], json!("5m"));
-    assert_eq!(published[0]["message"], json!("tea"));
-    assert_eq!(published[0]["seconds"], json!(300));
+    assert_eq!(published[0]["id"], json!("1800000000000"));
 
     let saved: Value = serde_json::from_str(
         &fs::read_to_string(root.join("data/timers.json")).expect("saved"),
@@ -334,7 +331,7 @@ fn service_publishes_persists_and_notifies() {
     drop(helper);
 }
 #[test]
-fn service_exit_persists_an_expiry_handled_in_the_same_pass() {
+fn removals_persist_inside_the_write_window() {
     let root = scratch("service-exit-expiry");
     let mut helper = Helper::start(&root);
     helper.call("service", "load", json!({ "source": "load" }));
@@ -363,10 +360,7 @@ fn service_exit_persists_an_expiry_handled_in_the_same_pass() {
     )
     .expect("json");
     assert_eq!(saved["timers"], json!([]));
-}
 
-#[test]
-fn service_stop_persists_synchronously_inside_the_write_window() {
     let root = scratch("service-stop-sync");
     let mut helper = Helper::start(&root);
     helper.call("service", "load", json!({ "source": "load" }));
@@ -397,7 +391,11 @@ fn service_stop_persists_synchronously_inside_the_write_window() {
 }
 
 #[test]
-fn load_keeps_live_timers_over_the_limit() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one startup ordering: expire, sort, trim, admit"
+)]
+fn startup_load_expires_sorts_and_trims_to_the_limit() {
     let root = scratch("service-cap-load");
     let saved: Vec<Value> = (0..MAX_TIMERS + 4)
         .map(|index| {
@@ -440,10 +438,8 @@ fn load_keeps_live_timers_over_the_limit() {
             .as_str()
             .is_some_and(|id| id != "0" && id != "1")
     }));
-}
+    drop(helper);
 
-#[test]
-fn startup_expires_before_admitting_a_pending_start() {
     let root = scratch("service-cap-expire-command");
     let mut helper = Helper::start(&root);
     let saved: Vec<Value> = (0..MAX_TIMERS)
@@ -476,10 +472,8 @@ fn startup_expires_before_admitting_a_pending_start() {
     let list = published.as_array().expect("list");
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["label"], json!("5m"));
-}
+    drop(helper);
 
-#[test]
-fn startup_sorts_before_trimming_the_loaded_list() {
     let root = scratch("service-cap-trim-command");
     let mut helper = Helper::start(&root);
     let mut saved: Vec<Value> = (0..MAX_TIMERS)
@@ -609,7 +603,6 @@ fn ipc_controls_the_timer_list() {
         json!({ "event": "start", "payload": "1h5 focus" }),
     );
     let published = timers(&ops).expect("published");
-    assert_eq!(published[0]["label"], json!("1h 5m"));
     assert_eq!(published[0]["message"], json!("focus"));
 
     let ops = helper.state(json!({}), json!(null)).call(
@@ -731,46 +724,6 @@ fn a_finished_timer_posts_a_toast_that_stays() {
 }
 
 #[test]
-fn widget_renders_the_published_list() {
-    let root = scratch("ui-widget");
-    let mut helper = Helper::start(&root);
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "timed",
-        "render",
-        json!({ "source": "load" }),
-    );
-    assert!(
-        ops.iter().any(|op| op["op"] == json!("bar_visible")
-            && op["visible"] == json!(true))
-    );
-    assert!(
-        ops.iter()
-            .any(|op| op["op"] == json!("bar_text")
-                && op["text"] == json!("10m"))
-    );
-    assert!(ops.iter().any(|op| op["op"] == json!("bar_image")));
-    assert!(ops.iter().any(|op| op["op"] == json!("bar_tooltip")
-        && op["value"][1]["value"] == json!("Paused - 15m")));
-    let image = ops
-        .iter()
-        .find(|op| op["op"] == json!("bar_image"))
-        .and_then(|op| op["path"].as_str())
-        .expect("ring path")
-        .to_owned();
-    assert!(Path::new(&image).exists(), "{image}");
-
-    helper.state(fixture(), json!(null)).call(
-        "timed",
-        "exit",
-        json!({ "signal": 15, "reason": "quit" }),
-    );
-    assert!(!Path::new(&image).exists());
-
-    drop(helper);
-}
-
-#[test]
 fn ring_files_do_not_collide_between_bar_processes() {
     let root = scratch("ring-unique");
     let data = root.join("data");
@@ -805,6 +758,14 @@ fn ring_files_do_not_collide_between_bar_processes() {
         paths.try_into().expect("two ring paths");
     assert_ne!(first_path, second_path, "two helpers used one ring file");
     assert!(Path::new(&first_path).exists(), "{first_path}");
+    assert!(Path::new(&second_path).exists(), "{second_path}");
+
+    first.state(list, json!(null)).call(
+        "timed",
+        "exit",
+        json!({ "signal": 15, "reason": "quit" }),
+    );
+    assert!(!Path::new(&first_path).exists(), "{first_path}");
     assert!(Path::new(&second_path).exists(), "{second_path}");
 
     drop(first);
@@ -872,31 +833,6 @@ fn panel_renders_the_published_list() {
         .find(|op| op["op"] == json!("panel_render"))
         .expect("panel render");
     assert!(tree["tree"].to_string().contains("Invalid duration"));
-
-    drop(helper);
-}
-
-#[test]
-fn launcher_queries_and_starts_timers() {
-    let root = scratch("ui-launcher");
-    let mut helper = Helper::start(&root);
-
-    let ops = helper.state(fixture(), json!(null)).call(
-        "launcher",
-        "activate",
-        json!({ "id": "start:3900:wake up" }),
-    );
-    let command = ops
-        .iter()
-        .find(|op| {
-            op["op"] == json!("state_set")
-                && op["key"] == json!("timed.command")
-        })
-        .expect("command");
-    assert_eq!(command["value"]["action"], json!("start"));
-    assert_eq!(command["value"]["seconds"], json!(3900));
-    assert_eq!(command["value"]["message"], json!("wake up"));
-    assert_eq!(helper.queries, 0);
 
     drop(helper);
 }

@@ -220,6 +220,67 @@ fn prune_bridge(source: &str) -> io::Result<String> {
     ] {
         replace_function(&mut bridge, marker, replacement)?;
     }
+    // Drop the bridge timer scheduler: Timed sets one interval with
+    // set_interval and never starts bridge timers, so the scheduler,
+    // its tables, and its op handlers are unreachable. timer_base
+    // collapses to apply_tick, which was its no-timers case.
+    for (marker, replacement) in [
+        ("local function schedule_timers()", ""),
+        ("local function timer_tick()", ""),
+        (
+            "local function timer_start(handle, ms, callback, every)",
+            "",
+        ),
+        ("local function timer_cancel(handle)", ""),
+        (
+            "local function timer_base(ms)",
+            "local function timer_base(ms)\n  timer_base_ms = ms\n  apply_tick(ms)\nend",
+        ),
+    ] {
+        replace_function(&mut bridge, marker, replacement)?;
+    }
+    bridge = bridge
+        .replace(
+            "local timer_last_now = nil\nlocal timers = {}\nlocal cancelled = {}\nlocal due_handles = {}\n",
+            "",
+        )
+        .replace(
+            "  timer_start = function(op)\n    timer_start(op.handle, op.ms, materialize(op.callback), op.recurring == true)\n  end,\n",
+            "",
+        )
+        .replace(
+            "  timer_cancel = function(op) timer_cancel(op.handle) end,\n",
+            "",
+        )
+        .replace(
+            "  open_settings = function(op) noctalia.openSettings() end,\n",
+            "",
+        )
+        .replace(
+            "  desktop_widget_render = function(op)\n    desktopWidget.render(render_node(op.tree))\n  end,\n",
+            "",
+        )
+        .replace(
+            "  layer_show = function(op) noctalia.layer.show(op.id) end,\n",
+            "",
+        )
+        .replace(
+            "  layer_hide = function(op) noctalia.layer.hide(op.id) end,\n",
+            "",
+        )
+        .replace(
+            "  layer_render = function(op) layer.render(render_node(op.tree)) end,\n",
+            "",
+        )
+        .replace(
+            "  layer_configure = function(op) noctalia.layer.configure(op.id, op.props) end,\n",
+            "",
+        )
+        .replace(
+            "    if boot ~= nil and boot ~= message.boot then\n      -- The helper restart restarts its timer ids from 1, so stale local\n      -- timers could replace or suppress the new ones.\n      timers = {}\n      cancelled = {}\n      due_handles = {}\n      apply_tick(timer_base_ms)\n    end\n",
+            "",
+        )
+        .replace("  timer_tick(false)\n", "");
     rewrite_setup(&mut bridge)?;
     declare_state_texts(&mut bridge)?;
     refresh_state_texts(&mut bridge)?;

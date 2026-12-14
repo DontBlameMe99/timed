@@ -98,36 +98,33 @@ pub struct Colors {
     pub use_urgency: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Roles<'a> {
-    safe: Option<&'a str>,
-    warning: Option<&'a str>,
-    urgent: Option<&'a str>,
-    idle: Option<&'a str>,
-}
-
+/// The four color roles, in `Colors` field order: the widget config key,
+/// the saved-value key, and the fallback role. One table drives both
+/// constructors, so the keys and fallbacks cannot drift apart.
+const ROLES: [(&str, &str, &str); 4] = [
+    ("safe_color", "safe", "tertiary"),
+    ("warning_color", "warning", "secondary"),
+    ("urgent_color", "urgent", "error"),
+    ("idle_color", "idle", "primary"),
+];
 impl Colors {
-    fn from_roles(roles: Roles<'_>, use_urgency: bool) -> Self {
+    fn from_parts(parts: [String; 4], use_urgency: bool) -> Self {
+        let [safe, warning, urgent, idle] = parts;
         Self {
-            safe: pick_role(roles.safe, "tertiary"),
-            warning: pick_role(roles.warning, "secondary"),
-            urgent: pick_role(roles.urgent, "error"),
-            idle: pick_role(roles.idle, "primary"),
+            safe,
+            warning,
+            urgent,
+            idle,
             use_urgency,
         }
     }
 
     #[must_use]
     pub fn widget(ctx: &Context) -> Self {
-        Self::from_roles(
-            Roles {
-                safe: ctx.config_str("safe_color").as_deref(),
-                warning: ctx.config_str("warning_color").as_deref(),
-                urgent: ctx.config_str("urgent_color").as_deref(),
-                idle: ctx.config_str("idle_color").as_deref(),
-            },
-            ctx.config_bool("use_urgency_colors", true),
-        )
+        let parts = ROLES.map(|(config_key, _, fallback)| {
+            pick_role(ctx.config_str(config_key).as_deref(), fallback)
+        });
+        Self::from_parts(parts, ctx.config_bool("use_urgency_colors", true))
     }
 
     #[must_use]
@@ -135,22 +132,21 @@ impl Colors {
         let Some(saved) = value else {
             return Self::defaults();
         };
-        Self::from_roles(
-            Roles {
-                safe: saved.get("safe").and_then(Value::as_str),
-                warning: saved.get("warning").and_then(Value::as_str),
-                urgent: saved.get("urgent").and_then(Value::as_str),
-                idle: saved.get("idle").and_then(Value::as_str),
-            },
+        let parts = ROLES.map(|(_, value_key, fallback)| {
+            pick_role(saved.get(value_key).and_then(Value::as_str), fallback)
+        });
+        Self::from_parts(
+            parts,
             saved.get("useUrgency").and_then(Value::as_bool) != Some(false),
         )
     }
-
     #[must_use]
     pub fn defaults() -> Self {
-        Self::from_roles(Roles::default(), true)
+        Self::from_parts(
+            ROLES.map(|(_, _, fallback)| fallback.to_owned()),
+            true,
+        )
     }
-
     #[must_use]
     pub fn value(&self) -> Value {
         json!({
@@ -170,19 +166,28 @@ fn pick_role(value: Option<&str>, fallback: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Published {
-    colors: Option<Colors>,
+/// Panel-side copy of the colors published by the widget.
+static MIRROR: Mutex<Option<Arc<Colors>>> = Mutex::new(None);
+
+/// Panel-side cache: the widget publishes its colors, so read them once and
+/// follow changes instead of querying on every render.
+#[must_use]
+pub(crate) fn panel_colors(ctx: &Context) -> (Arc<Colors>, Vec<Op>) {
+    let mut mirror = lock(&MIRROR);
+    let mut ops = Vec::new();
+    if mirror.is_none() {
+        let value = ctx.host.get("timed_colors");
+        *mirror = Some(Arc::new(Colors::from_value(value)));
+        ops.push(Op::state_watch(COLORS_KEY, "colors"));
+    }
+    let colors = mirror
+        .clone()
+        .unwrap_or_else(|| Arc::new(Colors::defaults()));
+    (colors, ops)
 }
 
-impl Published {
-    pub fn update(&mut self, colors: &Colors) -> Option<Op> {
-        if self.colors.as_ref() == Some(colors) {
-            return None;
-        }
-        self.colors = Some(colors.clone());
-        Some(Op::state(COLORS_KEY, colors.value()))
-    }
+pub(crate) fn store_colors(value: Option<&Value>) {
+    *lock(&MIRROR) = Some(Arc::new(Colors::from_value(value)));
 }
 
 #[cfg(test)]

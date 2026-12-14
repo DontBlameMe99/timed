@@ -70,17 +70,15 @@ fn act(
             }
             changed
         }
-        "pause" => {
+        "pause" | "resume" => {
             let Some(one) = id else {
                 return false;
             };
-            pause_by_id(ctx, service, one)
-        }
-        "resume" => {
-            let Some(one) = id else {
-                return false;
-            };
-            resume_by_id(ctx, service, one)
+            if action == "pause" {
+                pause_by_id(ctx, service, one)
+            } else {
+                resume_by_id(ctx, service, one)
+            }
         }
         "stop-all" => {
             let had = !service.timers.is_empty();
@@ -159,27 +157,25 @@ fn command_seconds(command: &Value) -> Option<i64> {
 fn command_id(command: &Value) -> Option<Cow<'_, str>> {
     // A present `id` never falls back, whatever its type.
     if let Some(value) = command.get("id") {
-        return match value {
-            Value::String(text) => Some(Cow::Borrowed(text.as_str())),
-            Value::Number(number) => Some(Cow::Owned(number.to_string())),
-            Value::Bool(_)
-            | Value::Array(_)
-            | Value::Object(_)
-            | Value::Null => None,
-        };
+        return scalar_text(value);
     }
-    let sequence = match command.get("n")? {
-        Value::String(text) => Cow::Borrowed(text.as_str()),
-        Value::Number(number) => Cow::Owned(number.to_string()),
-        Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
-            return None;
-        }
-    };
+    let sequence = scalar_text(command.get("n")?)?;
+    // A start carries no id. Name it for its entry, so two entries starting
+    // in one millisecond do not collide on the sequence alone.
     match command.get("entry").and_then(Value::as_str) {
         Some(entry) if !entry.is_empty() => {
             Some(Cow::Owned(format!("{entry}-{sequence}")))
         }
         _ => Some(sequence),
+    }
+}
+
+/// A string or number command field as text. Any other shape reads as none.
+fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
+    match value {
+        Value::String(text) => Some(Cow::Borrowed(text.as_str())),
+        Value::Number(number) => Some(Cow::Owned(number.to_string())),
+        Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => None,
     }
 }
 
@@ -258,9 +254,9 @@ pub(super) fn ipc(
             start_timer(ctx, service, ops, seconds, &id, message)
         }
         "stop-all" => act(ctx, service, ops, "stop-all", None),
-        "stop" => act(ctx, service, ops, "stop", Some(&payload)),
-        "pause" => act(ctx, service, ops, "pause", Some(&payload)),
-        "resume" => act(ctx, service, ops, "resume", Some(&payload)),
+        "stop" | "pause" | "resume" => {
+            act(ctx, service, ops, event.as_str(), Some(&payload))
+        }
         "list" => {
             ops.push(Op::log(format!(
                 "timed: {} timer(s)",

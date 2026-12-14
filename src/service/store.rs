@@ -37,21 +37,11 @@ pub(super) fn load(ctx: &Context, service: &mut Service, ops: &mut Vec<Op>) {
         return;
     };
     let now = ctx.now_ms;
-    let max_ms = MAX_SECONDS.saturating_mul(1_000);
     let mut seen: HashSet<String> = HashSet::new();
     service.timers = saved
         .iter()
-        .filter_map(normalize)
-        .filter(|timer| {
-            let within = if timer.paused {
-                timer.paused_ms.is_some_and(|left| left <= max_ms)
-            } else {
-                timer
-                    .ends_at
-                    .is_some_and(|end| end.saturating_sub(now) <= max_ms)
-            };
-            within && seen.insert(timer.id.clone())
-        })
+        .filter_map(|value| normalize_at(value, Some(now)))
+        .filter(|timer| seen.insert(timer.id.clone()))
         .collect();
     sort(&mut service.timers);
     service.saved = Some(contents);
@@ -111,7 +101,15 @@ pub(super) fn trim(service: &mut Service, ops: &mut Vec<Op>) {
     )));
 }
 
+#[cfg(test)]
 fn normalize(saved: &Value) -> Option<Timer> {
+    normalize_at(saved, None)
+}
+
+/// `normalize` with a clock: a running entry whose end time is more than
+/// the maximum duration past `now` is also rejected, so an overflowing
+/// saved end time cannot resurrect as a far-future timer.
+fn normalize_at(saved: &Value, now: Option<i64>) -> Option<Timer> {
     let id = saved.get("id")?.as_str()?.to_owned();
     if id.is_empty() {
         return None;
@@ -137,7 +135,14 @@ fn normalize(saved: &Value) -> Option<Timer> {
         }
         timer.paused_ms = Some(remaining.max(0));
     } else {
-        timer.ends_at = Some(saved.get("endsAt")?.as_i64()?);
+        let end = saved.get("endsAt")?.as_i64()?;
+        let too_far = now.is_some_and(|now| {
+            end.saturating_sub(now) > MAX_SECONDS.saturating_mul(1_000)
+        });
+        if too_far {
+            return None;
+        }
+        timer.ends_at = Some(end);
     }
     Some(timer)
 }

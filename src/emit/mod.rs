@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use crate::build_plugin;
 use crate::timer::{COLORS_KEY, COMMAND_KEY, LAST_COMMAND_KEY, STATE_KEY};
-use noctalia_rs::{EntryKind, Plugin};
+use noctalia_rs::{Entry, EntryKind, Plugin};
 
 const USED_SETTINGS: &str = include_str!("luau/used_settings.lua");
 
@@ -49,53 +49,92 @@ fn failure(message: &str) -> ExitCode {
 
 fn emit(dir: &Path, helper: &str) -> io::Result<()> {
     let plugin = build_plugin();
-    check_the_widget_entry(&plugin)?;
+    check_the_entries(&plugin)?;
     plugin.emit(dir, helper)?;
+    rewrite(&dir.join("lib/bridge.luau"), prune_bridge)?;
+    rewrite(&dir.join("panel.luau"), prune_panel)
+}
 
-    let bridge_path = dir.join("lib/bridge.luau");
-    let source = fs::read_to_string(&bridge_path)?;
-    let fixed = prune_bridge(&source)?;
+/// Reads one generated file, runs `transform` over it, and writes it back
+/// only when the transform changed it.
+fn rewrite(
+    path: &Path,
+    transform: fn(&str) -> io::Result<String>,
+) -> io::Result<()> {
+    let source = fs::read_to_string(path)?;
+    let fixed = transform(&source)?;
     if fixed != source {
-        fs::write(&bridge_path, fixed)?;
+        fs::write(path, fixed)?;
     }
-    let panel_path = dir.join("panel.luau");
-    let source = fs::read_to_string(&panel_path)?;
-    let fixed = prune_panel(&source)?;
-    if fixed != source {
-        fs::write(&panel_path, fixed)?;
-    }
-
     Ok(())
 }
 
-/// Both bridge partials branch on the widget entry id. A manifest rename missing one
-/// silently drops bar fields or widget colors and font, so refuse to start on disagreement.
-fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
-    let Some(widget) = plugin
+/// The entry of the kind `pred` picks, or an error naming what is missing.
+fn entry_id<'a>(
+    plugin: &'a Plugin,
+    what: &str,
+    pred: impl Fn(&Entry) -> bool,
+) -> io::Result<&'a str> {
+    plugin
         .entries
         .iter()
-        .find(|entry| matches!(entry.kind, EntryKind::Widget))
-    else {
-        return Err(io::Error::other("the plugin has no widget entry"));
-    };
-    let id = widget.id.as_ref();
-    for (partial, source, branch) in [
-        (
-            "src/emit/luau/snapshot.lua",
-            SNAPSHOT,
-            format!("if M.entry == \"{id}\""),
-        ),
-        (
-            "src/emit/luau/entry_snapshot.lua",
-            ENTRY_SNAPSHOT,
-            format!("if entry == \"{id}\""),
-        ),
-    ] {
-        if !source.contains(&branch) {
-            return Err(io::Error::other(format!(
-                "{partial} does not branch on the widget entry {id}"
-            )));
+        .find(|entry| pred(entry))
+        .map(|entry| entry.id.as_ref())
+        .ok_or_else(|| {
+            io::Error::other(format!("the plugin has no {what} entry"))
+        })
+}
+
+/// Both bridge partials branch on entry ids by kind, and both are written
+/// by hand. A manifest rename that misses one silently drops the bar
+/// fields, the widget's colors and font, or the shell time formats, so
+/// `emit` refuses to start on a disagreement. The prefixed launcher draws
+/// action rows with those formats and must branch; the global launcher
+/// only draws the start row and stays on the empty branch by design.
+fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
+    let widget = entry_id(plugin, "widget", |entry| {
+        matches!(entry.kind, EntryKind::Widget)
+    })?;
+    let panel = entry_id(plugin, "panel", |entry| {
+        matches!(entry.kind, EntryKind::Panel { .. })
+    })?;
+    let service = entry_id(plugin, "service", |entry| {
+        matches!(entry.kind, EntryKind::Service)
+    })?;
+    let launcher = entry_id(plugin, "prefixed launcher", |entry| {
+        matches!(entry.kind, EntryKind::LauncherProvider { .. })
+            && entry
+                .config
+                .as_ref()
+                .and_then(|config| config.include_in_global_search)
+                != Some(true)
+    })?;
+    let branch = |source: &str, needle: String, message: String| {
+        if source.contains(&needle) {
+            Ok(())
+        } else {
+            Err(io::Error::other(message))
         }
+    };
+    let snap = |needle: String, message: String| (SNAPSHOT, needle, message);
+    let entry_snap =
+        |needle: String, message: String| (ENTRY_SNAPSHOT, needle, message);
+    let widget_checks = [
+        snap(
+            format!("if M.entry == \"{widget}\""),
+            format!(
+                "src/emit/luau/snapshot.lua does not branch on the widget entry {widget}"
+            ),
+        ),
+        entry_snap(
+            format!("entry == \"{widget}\""),
+            format!(
+                "src/emit/luau/entry_snapshot.lua does not branch on the widget entry {widget}"
+            ),
+        ),
+    ];
+    for (source, needle, message) in widget_checks {
+        branch(source, needle, message)?;
     }
     for key in [COMMAND_KEY, LAST_COMMAND_KEY, COLORS_KEY] {
         if !SNAPSHOT.contains(&format!("\"{key}\"")) {
@@ -104,72 +143,83 @@ fn check_the_widget_entry(plugin: &Plugin) -> io::Result<()> {
             )));
         }
     }
-    let panel = plugin
-        .entries
-        .iter()
-        .find(|entry| matches!(entry.kind, EntryKind::Panel { .. }));
-    let service = plugin
-        .entries
-        .iter()
-        .find(|entry| matches!(entry.kind, EntryKind::Service));
-    let panel_id = panel.map(|entry| entry.id.as_ref());
-    for (name, found) in [("panel", panel), ("service", service)] {
-        let Some(entry) = found else {
-            return Err(io::Error::other(format!(
-                "the plugin has no {name} entry"
-            )));
-        };
-        let id = entry.id.as_ref();
-        if !SNAPSHOT.contains(&format!("M.entry == \"{id}\"")) {
-            return Err(io::Error::other(format!(
-                "src/emit/luau/snapshot.lua does not branch on the {name} entry {id}"
-            )));
-        }
+    let rest_checks = [
+        snap(
+            format!("M.entry == \"{panel}\""),
+            format!(
+                "src/emit/luau/snapshot.lua does not branch on the panel entry {panel}"
+            ),
+        ),
+        snap(
+            format!("M.entry == \"{service}\""),
+            format!(
+                "src/emit/luau/snapshot.lua does not branch on the service entry {service}"
+            ),
+        ),
+        entry_snap(
+            format!("entry == \"{panel}\""),
+            format!(
+                "src/emit/luau/entry_snapshot.lua does not branch on the panel entry {panel}"
+            ),
+        ),
+        entry_snap(
+            format!("entry == \"{launcher}\""),
+            format!(
+                "src/emit/luau/entry_snapshot.lua does not branch on the launcher entry {launcher}"
+            ),
+        ),
+    ];
+    for (source, needle, message) in rest_checks {
+        branch(source, needle, message)?;
     }
-    if let Some(id) = panel_id
-        && !ENTRY_SNAPSHOT.contains(&format!("entry == \"{id}\""))
-    {
-        return Err(io::Error::other(format!(
-            "src/emit/luau/entry_snapshot.lua does not branch on the panel entry {id}"
-        )));
-    }
-    check_the_launcher_entry(plugin)?;
     Ok(())
 }
 
-fn check_the_launcher_entry(plugin: &Plugin) -> io::Result<()> {
-    let prefixed = plugin.entries.iter().find(|entry| {
-        matches!(entry.kind, EntryKind::LauncherProvider { .. })
-            && entry
-                .config
-                .as_ref()
-                .and_then(|config| config.include_in_global_search)
-                != Some(true)
-    });
-    let Some(entry) = prefixed else {
-        return Err(io::Error::other(
-            "the plugin has no prefixed launcher entry",
-        ));
-    };
-    let id = entry.id.as_ref();
-    if ENTRY_SNAPSHOT.contains(&format!("entry == \"{id}\"")) {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "src/emit/luau/entry_snapshot.lua does not branch on the launcher entry {id}"
-        )))
-    }
-}
-
+/// Trims the generated bridge down to the parts the plugin reads.
+///
+/// Assertive steps error when the function or anchor they replace is
+/// gone: the table swaps, the function swaps, and the setup and
+/// state-text installs. Those anchors are structure the plugin needs,
+/// so an upstream rename names the step instead of shipping a bridge
+/// that fails at runtime. The silent replaces only tidy text and no-op
+/// when the text is already absent, which lets them stay after the
+/// generator stops emitting the code they clean up. `prune_panel` keeps
+/// one closing check, which errors if the panel would still tick while
+/// closed.
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
-    replace_table(&mut bridge, "local COLOR_ROLES = {", USED_COLORS)?;
-    replace_table(&mut bridge, "local SETTING_PATHS = {", USED_SETTINGS)?;
-    encode_the_response_in_place(&mut bridge);
-    drop_fixed_snapshot_plumbing(&mut bridge);
-    drop_host_merge_helpers(&mut bridge)?;
-    install_snapshot(&mut bridge)?;
-    install_spool_writer(&mut bridge)?;
+    for (marker, replacement) in [
+        ("local COLOR_ROLES = {", USED_COLORS),
+        ("local SETTING_PATHS = {", USED_SETTINGS),
+    ] {
+        replace_table(&mut bridge, marker, replacement)?;
+    }
+    // Encode the response directly: no byte-copy step, and the value is
+    // already a JSON string.
+    bridge = bridge.replace(
+        "noctalia.json.encode(encodeBytes(response))",
+        "noctalia.json.encode(response)",
+    );
+    // Drop the fixed-snapshot bookkeeping the helper no longer sends.
+    bridge = bridge
+        .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
+        .replace("    -- A fresh helper has no cached fixed snapshot.\n", "")
+        .replace(
+            "    -- The helper may have rejected the request that carried the fixed part,\n    -- so it has to travel again with the next one.\n",
+            "",
+        )
+        .replace("    fixed_sent = false\n", "");
+    // Assertive function swaps, in dependency order: the merge helpers
+    // go before the snapshot and spool writer that replace the code
+    // around them.
+    for (marker, replacement) in [
+        ("local function sameValue", ""),
+        ("local function mergeHost", ""),
+        ("local function snapshot()", SNAPSHOT),
+        ("local function writeRequest(request)", SPOOL),
+    ] {
+        replace_function(&mut bridge, marker, replacement)?;
+    }
     rewrite_setup(&mut bridge)?;
     declare_state_texts(&mut bridge)?;
     refresh_state_texts(&mut bridge)?;
@@ -211,37 +261,8 @@ fn replace_table(
     Ok(())
 }
 
-fn encode_the_response_in_place(bridge: &mut String) {
-    *bridge = bridge.replace(
-        "noctalia.json.encode(encodeBytes(response))",
-        "noctalia.json.encode(response)",
-    );
-}
-
-fn drop_fixed_snapshot_plumbing(bridge: &mut String) {
-    *bridge = bridge
-        .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
-        .replace("    -- A fresh helper has no cached fixed snapshot.\n", "")
-        .replace(
-            "    -- The helper may have rejected the request that carried the fixed part,\n    -- so it has to travel again with the next one.\n",
-            "",
-        )
-        .replace("    fixed_sent = false\n", "");
-}
-
-fn drop_host_merge_helpers(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function sameValue", "")?;
-    replace_function(bridge, "local function mergeHost", "")
-}
-
-fn install_snapshot(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function snapshot()", SNAPSHOT)
-}
-
-fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function writeRequest(request)", SPOOL)
-}
-
+/// Teaches `M.setup` to pick the snapshot paths per entry, and drops the
+/// fixed snapshot it used to merge into `M.host`.
 fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
     *bridge = bridge.replace(
         "  M.entry = entry\n",

@@ -262,9 +262,9 @@ pub(super) fn ipc(
             start_timer(ctx, service, ops, seconds, &id, message)
         }
         "stop-all" => act(ctx, service, ops, "stop-all", None),
-        "stop" | "pause" | "resume" => {
-            act(ctx, service, ops, event.as_str(), Some(&payload))
-        }
+        "stop" => act(ctx, service, ops, "stop", Some(&payload)),
+        "pause" => act(ctx, service, ops, "pause", Some(&payload)),
+        "resume" => act(ctx, service, ops, "resume", Some(&payload)),
         "list" => {
             ops.push(Op::log(format!(
                 "timed: {} timer(s)",

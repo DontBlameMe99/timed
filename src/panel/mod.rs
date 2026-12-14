@@ -3,7 +3,7 @@ mod rows;
 
 use std::mem;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use noctalia_rs::{Context, Op, Props, Result, ui};
 use serde_json::Value;
@@ -18,9 +18,9 @@ use crate::urgency::{self, Colors, State};
 
 const PANEL_STEPS: u16 = 400;
 
-/// The footer node and the input state it was built from.
 type FooterCache = (i64, String, Option<String>, ui::UiNode);
 
+#[derive(Default)]
 struct Panel {
     open: bool,
     new_text: String,
@@ -32,6 +32,7 @@ struct Panel {
     footer_cache: Option<FooterCache>,
 }
 
+#[derive(Default)]
 struct PanelMemo {
     valid: bool,
     state: Option<Value>,
@@ -51,39 +52,8 @@ struct PanelMemo {
     last_now: Option<i64>,
 }
 
-impl Panel {
-    const fn new() -> Self {
-        Self {
-            open: false,
-            new_text: String::new(),
-            input_key: 0,
-            error: None,
-            memo: PanelMemo {
-                valid: false,
-                state: None,
-                revision: None,
-                colors: None,
-                time_format: None,
-                date_format: None,
-                input_key: 0,
-                error: None,
-                timers: Vec::new(),
-                row_tokens: Vec::new(),
-                deadlines: Vec::new(),
-                scratch_tokens: Vec::new(),
-                scratch_deadlines: Vec::new(),
-                texts: RowTexts::new(),
-                valid_until: None,
-                last_now: None,
-            },
-            colors: None,
-            header_cache: None,
-            footer_cache: None,
-        }
-    }
-}
-
-static PANEL: Mutex<Panel> = Mutex::new(Panel::new());
+static PANEL: LazyLock<Mutex<Panel>> =
+    LazyLock::new(|| Mutex::new(Panel::default()));
 
 fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     let state_changed = {
@@ -424,12 +394,14 @@ mod tests {
             }] })
         };
         let host = host(now);
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.colors = Some(Arc::new(Colors::from_value(Some(
-            &json!({ "useUrgency": true }),
-        ))));
-        panel.input_key = 1;
+        let mut panel = Panel {
+            open: true,
+            input_key: 1,
+            colors: Some(Arc::new(Colors::from_value(Some(
+                &json!({ "useUrgency": true }),
+            )))),
+            ..Default::default()
+        };
 
         let context = test_context::context(
             "render",
@@ -457,9 +429,11 @@ mod tests {
             "paused": false,
             "endsAt": now + 120_000
         }] });
-        let mut panel = Panel::new();
-        panel.open = true;
-        panel.input_key = 1;
+        let mut panel = Panel {
+            open: true,
+            input_key: 1,
+            ..Default::default()
+        };
         let first = test_context::context(
             "render",
             json!({}),
@@ -502,8 +476,10 @@ mod tests {
             colors: &colors,
             clock: &clock,
         };
-        let mut panel = Panel::new();
-        panel.open = true;
+        let mut panel = Panel {
+            open: true,
+            ..Default::default()
+        };
         assert!(!memo_hit(&ctx, &mut panel, &view));
         assert!(memo_hit(&ctx, &mut panel, &view));
 
@@ -570,12 +546,14 @@ mod tests {
             json!({ "timers": timers }),
             host(now),
         );
-        let mut panel = Panel::new();
-        panel.colors = Some(Arc::new(Colors::from_value(Some(
-            &json!({ "useUrgency": true }),
-        ))));
-        panel.open = true;
-        panel.input_key = 1;
+        let mut panel = Panel {
+            open: true,
+            input_key: 1,
+            colors: Some(Arc::new(Colors::from_value(Some(
+                &json!({ "useUrgency": true }),
+            )))),
+            ..Default::default()
+        };
         let ops = render(&ctx, &mut panel);
         let encoded = serde_json::to_string(&ops).expect("ops");
         assert!(

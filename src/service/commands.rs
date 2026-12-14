@@ -159,25 +159,21 @@ fn command_seconds(command: &Value) -> Option<i64> {
     Some(number.floor() as i64)
 }
 
-fn command_id(command: &Value) -> Option<Cow<'_, str>> {
-    // A present `id` never falls back, whatever its type.
-    if let Some(value) = command.get("id") {
-        return match value {
-            Value::String(text) => Some(Cow::Borrowed(text.as_str())),
-            Value::Number(number) => Some(Cow::Owned(number.to_string())),
-            Value::Bool(_)
-            | Value::Array(_)
-            | Value::Object(_)
-            | Value::Null => None,
-        };
-    }
-    let sequence = match command.get("n")? {
-        Value::String(text) => Cow::Borrowed(text.as_str()),
-        Value::Number(number) => Cow::Owned(number.to_string()),
+fn id_text(value: &Value) -> Option<Cow<'_, str>> {
+    match value {
+        Value::String(text) => Some(Cow::Borrowed(text.as_str())),
+        Value::Number(number) => Some(Cow::Owned(number.to_string())),
         Value::Bool(_) | Value::Array(_) | Value::Object(_) | Value::Null => {
-            return None;
+            None
         }
-    };
+    }
+}
+
+fn command_id(command: &Value) -> Option<Cow<'_, str>> {
+    if let Some(value) = command.get("id") {
+        return id_text(value);
+    }
+    let sequence = id_text(command.get("n")?)?;
     match command.get("entry").and_then(Value::as_str) {
         Some(entry) if !entry.is_empty() => {
             Some(Cow::Owned(format!("{entry}-{sequence}")))

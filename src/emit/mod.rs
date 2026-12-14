@@ -6,7 +6,6 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::ops::Range;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -163,13 +162,45 @@ fn check_the_launcher_entry(plugin: &Plugin) -> io::Result<()> {
 
 fn prune_bridge(source: &str) -> io::Result<String> {
     let mut bridge = source.to_owned();
-    replace_table(&mut bridge, "local COLOR_ROLES = {", USED_COLORS)?;
-    replace_table(&mut bridge, "local SETTING_PATHS = {", USED_SETTINGS)?;
-    encode_the_response_in_place(&mut bridge);
-    drop_fixed_snapshot_plumbing(&mut bridge);
-    drop_host_merge_helpers(&mut bridge)?;
-    install_snapshot(&mut bridge)?;
-    install_spool_writer(&mut bridge)?;
+    replace_block(&mut bridge, "local COLOR_ROLES = {", "\n}\n", USED_COLORS)?;
+    replace_block(
+        &mut bridge,
+        "local SETTING_PATHS = {",
+        "\n}\n",
+        USED_SETTINGS,
+    )?;
+    // Silent: the bridge no longer has a byte copy step, and the value is
+    // already a JSON string.
+    bridge = bridge.replace(
+        "noctalia.json.encode(encodeBytes(response))",
+        "noctalia.json.encode(response)",
+    );
+    // Silent: drop the bookkeeping for a fixed host snapshot the helper no
+    // longer sends.
+    bridge = bridge
+        .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
+        .replace("    -- A fresh helper has no cached fixed snapshot.\n", "")
+        .replace(
+            "    -- The helper may have rejected the request that carried the fixed part,\n    -- so it has to travel again with the next one.\n",
+            "",
+        )
+        .replace("    fixed_sent = false\n", "");
+    // The helpers that merged a fixed snapshot with a live one are gone,
+    // because the bridge now snapshots per request instead.
+    replace_block(&mut bridge, "local function sameValue", "\nend\n", "")?;
+    replace_block(&mut bridge, "local function mergeHost", "\nend\n", "")?;
+    replace_block(
+        &mut bridge,
+        "local function snapshot()",
+        "\nend\n",
+        SNAPSHOT,
+    )?;
+    replace_block(
+        &mut bridge,
+        "local function writeRequest(request)",
+        "\nend\n",
+        SPOOL,
+    )?;
     rewrite_setup(&mut bridge)?;
     declare_state_texts(&mut bridge)?;
     refresh_state_texts(&mut bridge)?;
@@ -186,62 +217,30 @@ fn prune_bridge(source: &str) -> io::Result<String> {
     Ok(bridge)
 }
 
-fn span(
-    source: &str,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the string, both markers, and the replacement"
+)]
+fn replace_block(
+    source: &mut String,
     start_marker: &str,
     end_marker: &str,
-) -> Option<Range<usize>> {
-    let start = source.find(start_marker)?;
-    let offset = source[start..].find(end_marker)?;
+    replacement: &str,
+) -> io::Result<()> {
+    let Some(start) = source.find(start_marker) else {
+        return Err(io::Error::other(format!("cannot find {start_marker}")));
+    };
+    let Some(offset) = source[start..].find(end_marker) else {
+        return Err(io::Error::other(format!(
+            "cannot find the end of {start_marker}"
+        )));
+    };
     let end = start
         .saturating_add(offset)
         .saturating_add(end_marker.len().saturating_sub(1));
-    Some(start..end)
-}
-
-fn replace_table(
-    bridge: &mut String,
-    marker: &str,
-    replacement: &str,
-) -> io::Result<()> {
-    let Some(range) = span(bridge, marker, "\n}\n") else {
-        return Err(io::Error::other(format!("cannot find {marker}")));
-    };
-    bridge.replace_range(range, replacement);
+    source.replace_range(start..end, replacement);
     Ok(())
 }
-
-fn encode_the_response_in_place(bridge: &mut String) {
-    *bridge = bridge.replace(
-        "noctalia.json.encode(encodeBytes(response))",
-        "noctalia.json.encode(response)",
-    );
-}
-
-fn drop_fixed_snapshot_plumbing(bridge: &mut String) {
-    *bridge = bridge
-        .replace("local fixed_host = nil\nlocal fixed_sent = false\n", "")
-        .replace("    -- A fresh helper has no cached fixed snapshot.\n", "")
-        .replace(
-            "    -- The helper may have rejected the request that carried the fixed part,\n    -- so it has to travel again with the next one.\n",
-            "",
-        )
-        .replace("    fixed_sent = false\n", "");
-}
-
-fn drop_host_merge_helpers(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function sameValue", "")?;
-    replace_function(bridge, "local function mergeHost", "")
-}
-
-fn install_snapshot(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function snapshot()", SNAPSHOT)
-}
-
-fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
-    replace_function(bridge, "local function writeRequest(request)", SPOOL)
-}
-
 fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
     // Both anchors must be present. Without the second, the entry snapshot
     // installs but `startStream()` never runs and events queue forever, and
@@ -316,23 +315,6 @@ fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
     }
 }
 
-fn replace_function(
-    source: &mut String,
-    start_marker: &str,
-    replacement: &str,
-) -> io::Result<()> {
-    if !source.contains(start_marker) {
-        return Err(io::Error::other(format!("cannot find {start_marker}")));
-    }
-    let Some(range) = span(source, start_marker, "\nend\n") else {
-        return Err(io::Error::other(format!(
-            "cannot find the end of {start_marker}"
-        )));
-    };
-    source.replace_range(range, replacement);
-    Ok(())
-}
-
 fn prune_panel(source: &str) -> io::Result<String> {
     let fixed = source
         .replace(
@@ -371,6 +353,15 @@ fn prune_panel(source: &str) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_block_keeps_the_end_markers_last_character() {
+        let mut source = "keep\nend\nrest".to_owned();
+        replace_block(&mut source, "keep", "\nend\n", "swapped")
+            .expect("block");
+        assert_eq!(source, "swapped\nrest");
+        assert!(replace_block(&mut source, "missing", "\nend\n", "").is_err());
+    }
 
     #[test]
     fn prune_panel_ticks_only_while_open() {

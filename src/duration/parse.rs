@@ -12,25 +12,6 @@ const UNITS: [(char, i64); 5] = [
 const FRACTION_SCALE: i128 = 1_000_000_000_000_000_000;
 const HALF_SCALE: i128 = 500_000_000_000_000_000;
 
-fn unit_seconds(unit: char) -> Option<i64> {
-    UNITS
-        .iter()
-        .find(|(name, _)| *name == unit)
-        .map(|(_, seconds)| *seconds)
-}
-
-fn next_unit(unit: char) -> Option<char> {
-    let index = UNITS.iter().position(|(name, _)| *name == unit)?;
-    UNITS.get(index.saturating_add(1)).map(|(name, _)| *name)
-}
-
-fn skip_whitespace(bytes: &[u8], mut index: usize) -> usize {
-    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-        index = index.saturating_add(1);
-    }
-    index
-}
-
 #[must_use]
 pub fn parse(input: &str) -> Option<i64> {
     let bytes = input.as_bytes();
@@ -45,8 +26,9 @@ pub fn parse(input: &str) -> Option<i64> {
         let value = read_number(bytes, &mut index)?;
         let (unit, next) = unit_after_number(bytes, index, last)?;
         index = next;
-        total = total
-            .checked_add(value.checked_mul(i128::from(unit_seconds(unit)?))?)?;
+        let unit_seconds = UNITS.get(unit).map(|(_, seconds)| *seconds)?;
+        total =
+            total.checked_add(value.checked_mul(i128::from(unit_seconds))?)?;
         last = Some(unit);
     }
 
@@ -85,15 +67,16 @@ const fn is_separator(byte: u8) -> bool {
 fn unit_after_number(
     bytes: &[u8],
     index: usize,
-    last: Option<char>,
-) -> Option<(char, usize)> {
+    last: Option<usize>,
+) -> Option<(usize, usize)> {
     if let Some(found) = unit_at(bytes, index) {
         return Some(found);
     }
     let implicit = match last {
-        Some(previous) => next_unit(previous)?,
-        None => 'm',
+        Some(previous) => previous.saturating_add(1),
+        None => UNITS.iter().position(|(name, _)| *name == 'm')?,
     };
+    UNITS.get(implicit)?;
     Some((implicit, index))
 }
 
@@ -163,11 +146,15 @@ fn read_fraction(bytes: &[u8], index: &mut usize) -> Option<(i128, i128)> {
     Some((fraction, factor))
 }
 
-fn unit_at(bytes: &[u8], index: usize) -> Option<(char, usize)> {
-    let at = skip_whitespace(bytes, index);
+fn unit_at(bytes: &[u8], index: usize) -> Option<(usize, usize)> {
+    let mut at = index;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at = at.saturating_add(1);
+    }
     let byte = *bytes.get(at)?;
     let unit = byte.to_ascii_lowercase() as char;
-    unit_seconds(unit).map(|_| (unit, at.saturating_add(1)))
+    let position = UNITS.iter().position(|(name, _)| *name == unit)?;
+    Some((position, at.saturating_add(1)))
 }
 
 #[cfg(test)]

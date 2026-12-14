@@ -193,18 +193,7 @@ impl Published {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn timer(seconds: i64, ends_at: i64) -> Timer {
-        Timer {
-            id: "one".to_owned(),
-            seconds,
-            label: "1m".to_owned(),
-            message: None,
-            paused: false,
-            ends_at: Some(ends_at),
-            paused_ms: None,
-        }
-    }
+    use crate::test_context;
 
     #[test]
     fn state_roles_and_colors_fall_back_to_defaults() {
@@ -248,13 +237,28 @@ mod tests {
 
     #[test]
     fn no_threshold_change_when_paused_or_nonpositive() {
-        let mut paused = timer(100, 100_000);
+        let mut paused = test_context::timer(100, Some(100_000), false);
         paused.paused = true;
         assert_eq!(next_threshold_change_ms(&paused, 50_000), None);
-        assert_eq!(next_threshold_change_ms(&timer(0, 0), 5_000), None);
-        assert_eq!(next_threshold_change_ms(&timer(-100, 0), 5_000), None);
         assert_eq!(
-            next_threshold_change_ms(&timer(100, 100_000), 100_000),
+            next_threshold_change_ms(
+                &test_context::timer(0, Some(0), false),
+                5_000
+            ),
+            None
+        );
+        assert_eq!(
+            next_threshold_change_ms(
+                &test_context::timer(-100, Some(0), false),
+                5_000
+            ),
+            None
+        );
+        assert_eq!(
+            next_threshold_change_ms(
+                &test_context::timer(100, Some(100_000), false),
+                100_000
+            ),
             Some(50_000)
         );
     }
@@ -269,7 +273,7 @@ mod tests {
         let strategy = (1_i64..100_000, 0_i64..100_000_000);
         TestRunner::default()
             .run(&strategy, |(seconds, remaining_in)| {
-                let mut value = timer(seconds, 0);
+                let mut value = test_context::timer(seconds, Some(0), false);
                 value.paused = false;
                 let total = seconds.saturating_mul(1_000);
                 let remaining = remaining_in.min(total);

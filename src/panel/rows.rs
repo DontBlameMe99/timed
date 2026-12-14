@@ -52,15 +52,8 @@ struct SubtitleKey {
 }
 
 impl RowTexts {
-    pub(super) const fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
     fn align(&mut self, len: usize) {
         self.entries.resize_with(len, RowText::default);
-        self.entries.truncate(len);
     }
 }
 
@@ -387,7 +380,7 @@ mod tests {
             colors: &colors,
             clock: &clock,
         };
-        let mut texts = RowTexts::new();
+        let mut texts = RowTexts::default();
         let rows =
             collect_rows(&ctx, slice::from_ref(&timer), &view, &mut texts);
         let subtitle = &rows[0].subtitle;

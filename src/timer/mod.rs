@@ -1,14 +1,12 @@
 mod clock;
 mod commands;
 
-use noctalia_rs::Context;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::cmp::Ordering;
-
 use crate::duration::DAY;
 use crate::i18n::tr;
 use crate::math::quotient;
+use noctalia_rs::Context;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub use self::clock::{Clock, format_time};
 pub(crate) use self::commands::{
@@ -254,16 +252,8 @@ fn update_one(slot: &mut Timer, value: &Value) -> bool {
 }
 
 fn parse_one(value: &Value) -> Option<Timer> {
-    let fields = fields_of(value)?;
-    Some(Timer {
-        id: fields.id.to_owned(),
-        seconds: fields.seconds,
-        label: fields.label.to_owned(),
-        message: fields.message.map(ToOwned::to_owned),
-        paused: fields.paused,
-        ends_at: fields.ends_at,
-        paused_ms: fields.paused_ms,
-    })
+    let mut timer = Timer::default();
+    update_one(&mut timer, value).then_some(timer)
 }
 
 struct Fields<'a> {
@@ -346,27 +336,18 @@ pub fn state_revision(ctx: &Context) -> Option<i64> {
 }
 
 pub fn sort(timers: &mut [Timer]) {
-    if timers
-        .is_sorted_by(|left, right| order(left, right) != Ordering::Greater)
-    {
-        return;
-    }
-    timers.sort_by(order);
+    timers.sort_by_key(|timer| {
+        (
+            timer.paused,
+            if timer.paused {
+                timer.paused_ms.unwrap_or(0)
+            } else {
+                timer.ends_at.unwrap_or(0)
+            },
+        )
+    });
 }
 
-fn order(left: &Timer, right: &Timer) -> Ordering {
-    match (left.paused, right.paused) {
-        (false, true) => Ordering::Less,
-        (true, false) => Ordering::Greater,
-        (true, true) => left
-            .paused_ms
-            .unwrap_or(0)
-            .cmp(&right.paused_ms.unwrap_or(0)),
-        (false, false) => {
-            left.ends_at.unwrap_or(0).cmp(&right.ends_at.unwrap_or(0))
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
 
@@ -405,7 +386,8 @@ mod tests {
             let expected: Vec<Timer> =
                 ctx.state_value("timers").unwrap_or_default();
             assert_eq!(list(&ctx), expected, "{state}");
-            let mut reused = vec![test_context::running_timer()];
+            let mut reused =
+                vec![test_context::timer(600, Some(601_000), false)];
             list_into(&ctx, &mut reused);
             assert_eq!(reused, expected, "{state}");
         }
@@ -416,7 +398,7 @@ mod tests {
         for seconds in [0, -100] {
             let timer = Timer {
                 seconds,
-                ..test_context::running_timer()
+                ..test_context::timer(600, Some(601_000), false)
             };
             assert_eq!(timer.next_fraction_step_ms(5_000, 200), None);
             assert_eq!(timer.fraction_step_ms(5_000, 200), 200);

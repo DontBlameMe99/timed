@@ -79,13 +79,10 @@ pub(super) fn select_interval(raw: Option<i64>) -> i64 {
         delay.clamp(MIN_INTERVAL_MS, HIDDEN_INTERVAL_MS)
     })
 }
-pub(super) fn next_ring_change_ms(timer: &Timer, now: i64) -> Option<i64> {
-    timer.next_fraction_step_ms(timer.remaining_ms(now), RING_STEPS)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::fixtures::running;
+    use crate::test_context;
     #[test]
     #[expect(
         clippy::excessive_nesting,
@@ -94,11 +91,11 @@ mod tests {
     fn ring_scheduling_visits_every_quantization_step() {
         for seconds in [1_i64, 10, 59, 60, 61, 599, 600, 601, 3_600, 86_400] {
             let mut remaining = seconds.saturating_mul(1_000);
-            let mut timer = Timer {
+            let mut timer = test_context::timer(
                 seconds,
-                ends_at: Some(remaining.saturating_add(1)),
-                ..running()
-            };
+                Some(remaining.saturating_add(1)),
+                false,
+            );
             while remaining > 0 {
                 let step = timer.fraction_step_ms(remaining, RING_STEPS);
                 let Some(delay) = timer

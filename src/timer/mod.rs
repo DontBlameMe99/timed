@@ -4,6 +4,7 @@ mod commands;
 use noctalia_rs::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
 use crate::duration::DAY;
 use crate::i18n::tr;
 use crate::math::quotient;
@@ -227,16 +228,8 @@ fn update_one(slot: &mut Timer, value: &Value) -> bool {
 }
 
 fn parse_one(value: &Value) -> Option<Timer> {
-    let fields = fields_of(value)?;
-    Some(Timer {
-        id: fields.id.to_owned(),
-        seconds: fields.seconds,
-        label: fields.label.to_owned(),
-        message: fields.message.map(ToOwned::to_owned),
-        paused: fields.paused,
-        ends_at: fields.ends_at,
-        paused_ms: fields.paused_ms,
-    })
+    let mut timer = Timer::default();
+    update_one(&mut timer, value).then_some(timer)
 }
 
 struct Fields<'a> {
@@ -303,11 +296,7 @@ fn assign_text(slot: &mut String, value: &str) {
 
 fn assign_option(slot: &mut Option<String>, value: Option<&str>) {
     match (slot.as_mut(), value) {
-        (Some(current), Some(text)) if current == text => {}
-        (Some(current), Some(text)) => {
-            current.clear();
-            current.push_str(text);
-        }
+        (Some(current), Some(text)) => assign_text(current, text),
         (Some(_), None) => *slot = None,
         (None, Some(text)) => *slot = Some(text.to_owned()),
         (None, None) => {}

@@ -163,6 +163,10 @@ impl Timer {
     /// Milliseconds until the drawn progress step or the urgency color
     /// next changes, whichever comes first. `steps` is the quantization
     /// the caller draws with, or `None` when it draws no progress step.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the timer, its remaining time, the drawn quantization, and the urgency setting"
+    )]
     #[must_use]
     pub(crate) fn next_step_ms(
         &self,
@@ -171,7 +175,7 @@ impl Timer {
         use_urgency: bool,
     ) -> Option<i64> {
         let step = steps
-            .and_then(|steps| self.next_fraction_step_ms(remaining, steps));
+            .and_then(|count| self.next_fraction_step_ms(remaining, count));
         let urgent = use_urgency
             .then(|| urgency::next_threshold_change_ms(self, remaining))
             .flatten();

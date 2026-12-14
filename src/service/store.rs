@@ -135,8 +135,8 @@ fn normalize_at(saved: &Value, now: Option<i64>) -> Option<Timer> {
         timer.paused_ms = Some(remaining.max(0));
     } else {
         let end = saved.get("endsAt")?.as_i64()?;
-        let too_far = now.is_some_and(|now| {
-            end.saturating_sub(now) > MAX_SECONDS.saturating_mul(1_000)
+        let too_far = now.is_some_and(|at| {
+            end.saturating_sub(at) > MAX_SECONDS.saturating_mul(1_000)
         });
         if too_far {
             return None;

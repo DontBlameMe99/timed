@@ -85,10 +85,15 @@ fn entry_id<'a>(
         })
 }
 
+/// One entry-check row: partial name, its source, the branch prefix the
+/// partial spells before the entry id, the id, and the kind name the
+/// error reports.
+type BranchRow<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
 /// Fails on the first row whose partial does not contain the branch
 /// needle `prefix` and the quoted entry id, naming the partial, the
 /// entry kind, and the id.
-fn check_branches(rows: &[(&str, &str, &str, &str, &str)]) -> io::Result<()> {
+fn check_branches(rows: &[BranchRow<'_>]) -> io::Result<()> {
     for &(partial, source, prefix, id, what) in rows {
         if !source.contains(&format!("{prefix}\"{id}\"")) {
             return Err(io::Error::other(format!(
@@ -226,10 +231,30 @@ fn prune_bridge(source: &str) -> io::Result<String> {
     ] {
         replace_function(&mut bridge, marker, replacement)?;
     }
-    // Drop the bridge timer scheduler: Timed sets one interval with
-    // set_interval and never starts bridge timers, so the scheduler,
-    // its tables, and its op handlers are unreachable. timer_base
-    // collapses to apply_tick, which was its no-timers case.
+    drop_timer_scheduler(&mut bridge)?;
+    rewrite_setup(&mut bridge)?;
+    declare_state_texts(&mut bridge)?;
+    refresh_state_texts(&mut bridge)?;
+    if !bridge.contains(&format!("local STATE_KEY = \"{STATE_KEY}\"")) {
+        return Err(io::Error::other(
+            "the bridge STATE_KEY no longer matches the Rust STATE_KEY",
+        ));
+    }
+    if !bridge.contains("local function callFn") {
+        return Err(io::Error::other(
+            "the bridge no longer defines callFn, which snapshot.lua calls",
+        ));
+    }
+    Ok(bridge)
+}
+
+/// Drops the bridge timer scheduler: Timed sets one interval with
+/// `set_interval` and never starts bridge timers, so the scheduler, its
+/// tables, and its op handlers are unreachable. `timer_base` collapses
+/// to `apply_tick`, which was its no-timers case. The function swaps
+/// assert; the declaration, handler, and call-site removals are silent
+/// replaces that no-op if the generator stops emitting them.
+fn drop_timer_scheduler(bridge: &mut String) -> io::Result<()> {
     for (marker, replacement) in [
         ("local function schedule_timers()", ""),
         ("local function timer_tick()", ""),
@@ -243,9 +268,9 @@ fn prune_bridge(source: &str) -> io::Result<String> {
             "local function timer_base(ms)\n  timer_base_ms = ms\n  apply_tick(ms)\nend",
         ),
     ] {
-        replace_function(&mut bridge, marker, replacement)?;
+        replace_function(bridge, marker, replacement)?;
     }
-    bridge = bridge
+    *bridge = bridge
         .replace(
             "local timer_last_now = nil\nlocal timers = {}\nlocal cancelled = {}\nlocal due_handles = {}\n",
             "",
@@ -287,20 +312,7 @@ fn prune_bridge(source: &str) -> io::Result<String> {
             "",
         )
         .replace("  timer_tick(false)\n", "");
-    rewrite_setup(&mut bridge)?;
-    declare_state_texts(&mut bridge)?;
-    refresh_state_texts(&mut bridge)?;
-    if !bridge.contains(&format!("local STATE_KEY = \"{STATE_KEY}\"")) {
-        return Err(io::Error::other(
-            "the bridge STATE_KEY no longer matches the Rust STATE_KEY",
-        ));
-    }
-    if !bridge.contains("local function callFn") {
-        return Err(io::Error::other(
-            "the bridge no longer defines callFn, which snapshot.lua calls",
-        ));
-    }
-    Ok(bridge)
+    Ok(())
 }
 
 fn span(

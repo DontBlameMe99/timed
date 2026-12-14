@@ -66,8 +66,15 @@ fn input_row(ctx: &Context, panel: &Panel) -> ui::UiNode {
 pub(super) fn action(ctx: &Context, panel: &mut Panel) -> Vec<Op> {
     let name = ctx.payload_str("name").unwrap_or_default();
 
-    if let Some(id) = name.strip_prefix("toggle:") {
-        return timer::toggle_id(ctx, id).into_iter().collect();
+    // The button encodes pause or resume, not a toggle: the glyph promised
+    // that verb at render time, and the service ignores a verb whose
+    // required state no longer holds. A toggle would re-read the state at
+    // click time and could send the opposite verb.
+    if let Some(id) = name.strip_prefix("pause:") {
+        return vec![timer::send(ctx, json!({ "action": "pause", "id": id }))];
+    }
+    if let Some(id) = name.strip_prefix("resume:") {
+        return vec![timer::send(ctx, json!({ "action": "resume", "id": id }))];
     }
     if let Some(id) = name.strip_prefix("stop:") {
         return vec![timer::send(ctx, json!({ "action": "stop", "id": id }))];

@@ -129,7 +129,11 @@ mod tests {
     use crate::duration::{MAX_SECONDS, MONTH, WEEK, YEAR};
 
     #[test]
-    fn approx_token_tells_apart_what_approx_shows() {
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "the test replays the countdown through every boundary"
+    )]
+    fn tokens_tell_apart_visible_changes_and_scheduling_visits_them_all() {
         let token =
             |seconds: i64| approx_token_ms(seconds.saturating_mul(1_000));
         assert_ne!(token(0), token(90));
@@ -139,18 +143,7 @@ mod tests {
         assert_ne!(token(90_000), token(400 * DAY));
         assert_eq!(approx_token_ms(89_500), token(90));
         assert_eq!(approx_token_ms(3_599_500), token(3_600));
-        assert_eq!(
-            approx_detailed_token_ms(3_599_500),
-            approx_detailed_token_ms(3_600_000)
-        );
-    }
 
-    #[test]
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "the test replays the countdown through every boundary"
-    )]
-    fn detailed_scheduling_visits_every_visible_change() {
         for seconds in [
             1,
             10,

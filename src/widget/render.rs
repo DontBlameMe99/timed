@@ -219,6 +219,10 @@ mod tests {
 
     #[test]
     #[expect(
+        clippy::too_many_lines,
+        reason = "one render contract across the progress and text toggles"
+    )]
+    #[expect(
         clippy::excessive_nesting,
         reason = "the op lookup closure sits inside the three-pass scenario"
     )]
@@ -266,6 +270,44 @@ mod tests {
             has_op(&first_ops, "bar_image"),
             "progress on should draw the ring: {first_ops:?}"
         );
+        assert!(
+            first_ops.iter().any(|op| {
+                let value = serde_json::to_value(op).expect("op");
+                value["op"] == json!("bar_visible")
+                    && value["visible"] == json!(true)
+            }) && first_ops.iter().any(|op| {
+                let value = serde_json::to_value(op).expect("op");
+                value["op"] == json!("bar_text")
+                    && value["text"] == json!("10m")
+            }) && has_op(&first_ops, "bar_tooltip"),
+            "a live timer should show the bar, its label, and its tooltip: {first_ops:?}"
+        );
+        assert!(
+            widget.path.as_ref().is_some_and(|path| path.exists()),
+            "the ring picture should be written to disk"
+        );
+
+        let paused = test_context::context(
+            "render",
+            config(true),
+            json!({ "timers": [{
+                "id": "one",
+                "seconds": 600,
+                "label": "10m",
+                "paused": true,
+                "remainingMs": 600_000,
+            }] }),
+            host.clone(),
+        );
+        let mut paused_widget = Widget::default();
+        let paused_ops = render(&paused, &mut paused_widget);
+        assert!(
+            paused_ops.iter().any(|op| serde_json::to_value(op)
+                .expect("op")
+                .to_string()
+                .contains("Paused - 10m")),
+            "a paused timer should say so in the tooltip: {paused_ops:?}"
+        );
 
         let off = test_context::context(
             "render",
@@ -287,7 +329,12 @@ mod tests {
         );
         let on_ops = render(&on, &mut widget);
         assert!(
-            has_op(&on_ops, "bar_image") && has_op(&on_ops, "bar_text"),
+            has_op(&on_ops, "bar_image")
+                && on_ops.iter().any(|op| {
+                    let value = serde_json::to_value(op).expect("op");
+                    value["op"] == json!("bar_text")
+                        && value["text"] == json!("10m")
+                }),
             "re-enabled progress should send the image and label again: {on_ops:?}"
         );
 

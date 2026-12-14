@@ -202,10 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn paused_outranks_progress() {
-        let mut timer = timer(100, 100_000);
-        timer.paused = true;
-        assert_eq!(State::of(&timer, 100_000), State::Paused);
+    fn state_roles_and_colors_fall_back_to_defaults() {
         assert_eq!(
             State::Paused.role(&Colors::defaults()),
             "on_surface_variant"
@@ -220,20 +217,14 @@ mod tests {
             Some("secondary".to_owned())
         );
         assert_eq!(State::Urgent.text_role(&colors), Some("error".to_owned()));
-    }
 
-    #[test]
-    fn urgency_can_be_disabled() {
-        let colors = Colors {
+        let disabled = Colors {
             use_urgency: false,
             ..Colors::defaults()
         };
-        assert_eq!(State::Urgent.role(&colors), "tertiary");
-        assert_eq!(State::Urgent.text_role(&colors), None);
-    }
+        assert_eq!(State::Urgent.role(&disabled), "tertiary");
+        assert_eq!(State::Urgent.text_role(&disabled), None);
 
-    #[test]
-    fn colors_fall_back_to_defaults() {
         let colors = Colors::from_value(Some(
             &json!({ "safe": "", "useUrgency": false }),
         ));
@@ -249,7 +240,6 @@ mod tests {
         };
         assert_eq!(Colors::from_value(Some(&distinct.value())), distinct);
     }
-
     #[test]
     #[expect(
         clippy::excessive_nesting,

@@ -232,27 +232,21 @@ mod tests {
     use crate::duration::{MONTH, WEEK};
 
     #[test]
-    fn clock_formats_largest_unit() {
+    fn seconds_format_in_clock_human_and_approx_forms() {
         assert_eq!(clock(0), "0:00");
         assert_eq!(clock(65), "1:05");
         assert_eq!(clock(3_900), "1:05:00");
         assert_eq!(clock(90_061), "1d 1:01:01");
         assert_eq!(clock(YEAR + 90_061), "366d 1:01:01");
         assert_eq!(clock(-5), "0:00");
-    }
 
-    #[test]
-    fn human_lists_each_unit() {
         assert_eq!(human(0), "0s");
         assert_eq!(human(3_900), "1h 5m");
         assert_eq!(human(YEAR), "1y");
         assert_eq!(human(90_061), "1d 1h 1m 1s");
         assert_eq!(human(YEAR + 90_061), "1y 1d 1h 1m 1s");
         assert_eq!(human(-5), "0s");
-    }
 
-    #[test]
-    fn approx_rounds_to_nearest_unit() {
         assert_eq!(approx(0), "1m");
         assert_eq!(approx(59), "1m");
         assert_eq!(approx(90), "2m");
@@ -261,10 +255,7 @@ mod tests {
         assert_eq!(approx(86_399), "1d");
         assert_eq!(approx(90_000), "1d");
         assert_eq!(approx(400 * DAY), "1y");
-    }
 
-    #[test]
-    fn approx_detailed_shows_two_largest_units() {
         assert_eq!(approx_detailed(3_900), "1h 5m");
         assert_eq!(approx_detailed(84_600), "1d");
         assert_eq!(approx_detailed(DAY + 3 * HOUR + 2 * MINUTE), "1d 3h");

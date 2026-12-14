@@ -252,7 +252,11 @@ mod tests {
     use crate::widget::render::render;
 
     #[test]
-    fn memo_skips_unchanged_renders_and_wakes_on_updates() {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one memo contract: skip, wake on change, keep the interval"
+    )]
+    fn memo_skips_repaints_and_keeps_its_interval_on_hits() {
         let now: i64 = 1_800_000_000_000;
         let config = json!({
             "show_text": true,
@@ -331,11 +335,7 @@ mod tests {
                     },
                 })
         }));
-    }
 
-    #[test]
-    fn memo_hit_keeps_the_scheduled_interval() {
-        let now: i64 = 1_800_000_000_000;
         let state = json!({ "timers": [{
             "id": "one",
             "seconds": 600,
@@ -343,18 +343,17 @@ mod tests {
             "paused": false,
             "endsAt": now + 600_000
         }] });
-        let host = json!({
-            "now_ms": now,
-            "bar": { "vertical": false, "output_name": "DP-1" },
-            "colors": {},
-            "setting": { "shell.font_family": "sans-serif" },
-            "timed_state_version": 0,
-        });
         let mut ctx = test_context::context(
             "render",
             json!({ "show_progress": true, "use_urgency_colors": true }),
             state,
-            host,
+            json!({
+                "now_ms": now,
+                "bar": { "vertical": false, "output_name": "DP-1" },
+                "colors": {},
+                "setting": { "shell.font_family": "sans-serif" },
+                "timed_state_version": 0,
+            }),
         );
         let mut widget = Widget::default();
         let first = render(&ctx, &mut widget);

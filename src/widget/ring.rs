@@ -214,13 +214,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xml_escape_matches_plugin_output() {
+    fn ring_markup_escapes_sanitizes_and_caps_the_count() {
         assert_eq!(xml_escape("a&b\"<c>"), "a&amp;b&quot;&lt;c&gt;");
-    }
-
-    #[test]
-    fn sanitize_keeps_safe_name_characters() {
         assert_eq!(sanitize("DP-1-1700"), "DP-1-1700");
         assert_eq!(sanitize("a b/c"), "a_b_c");
+        assert_eq!(count_text(1), "1");
+        assert_eq!(count_text(9), "9");
+        assert_eq!(count_text(10), "9+");
     }
 }

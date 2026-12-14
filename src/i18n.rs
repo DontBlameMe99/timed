@@ -79,7 +79,7 @@ mod tests {
     use crate::translations::TRANSLATIONS;
 
     #[test]
-    fn tr_matches_the_context_for_every_template() {
+    fn tr_matches_the_context_including_braced_values() {
         let ctx = test_context::empty("render");
         let params: &[(&str, &str)] = &[
             ("duration", "1h 5m"),
@@ -94,19 +94,15 @@ mod tests {
         for (key, _) in TRANSLATIONS {
             assert_eq!(tr(&ctx, key, params), ctx.tr(key, &owned), "{key}");
         }
-    }
 
-    #[test]
-    fn tr_preserves_sequential_substitution_for_braced_values() {
-        let ctx = test_context::empty("render");
-        let params: &[(&str, &str)] =
+        let braced: &[(&str, &str)] =
             &[("duration", "{message}"), ("message", "wake up")];
-        let owned: Vec<(&str, String)> = params
+        let owned: Vec<(&str, String)> = braced
             .iter()
             .map(|(name, value)| (*name, (*value).to_owned()))
             .collect();
         assert_eq!(
-            tr(&ctx, "launcher.message", params),
+            tr(&ctx, "launcher.message", braced),
             ctx.tr("launcher.message", &owned)
         );
     }

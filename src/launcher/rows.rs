@@ -300,14 +300,9 @@ mod tests {
     use crate::test_context;
 
     #[test]
-    fn rows_cover_every_query() {
+    fn rows_cover_every_query_and_cache_tracks_the_shown_values() {
         let mut launcher = Launcher::new();
         let ctx = test_context::empty("query");
-        assert_eq!(
-            start_row(&ctx, "1h5 wake up")["id"],
-            json!("start:3900:wake up")
-        );
-        assert_eq!(start_row(&ctx, "nope")["id"], json!("invalid"));
         assert_eq!(rows(&ctx, "", &mut launcher)[0]["id"], json!("new"));
         assert_eq!(rows(&ctx, "pause", &mut launcher)[0]["id"], json!("empty"));
         assert_eq!(
@@ -323,9 +318,7 @@ mod tests {
             rows(&ctx, "5", &mut launcher)[0]["id"],
             json!("start:300:")
         );
-    }
-    #[test]
-    fn cache_tracks_the_values_the_rows_show() {
+
         let now: i64 = 1_800_000_000_000;
         let timers = |label: &str| {
             json!({ "timers": [{

@@ -293,7 +293,7 @@ mod tests {
     use crate::test_context;
 
     #[test]
-    fn command_seconds_floors_and_rejects_bad_values() {
+    fn command_fields_parse_loosely() {
         let seconds =
             |value: Value| command_seconds(&json!({ "seconds": value }));
         assert_eq!(seconds(json!(65.9)), Some(65));
@@ -301,10 +301,25 @@ mod tests {
         assert_eq!(seconds(json!("65.9")), Some(65));
         assert_eq!(seconds(json!("nope")), None);
         assert_eq!(seconds(json!(null)), None);
+
+        let id_of =
+            |command: &Value| command_id(command).as_deref().map(str::to_owned);
+        assert_eq!(id_of(&json!({ "id": true, "n": "one" })), None);
+        assert_eq!(id_of(&json!({ "id": 42 })), Some("42".to_owned()));
+        assert_eq!(id_of(&json!({ "n": "one" })), Some("one".to_owned()));
+        assert_eq!(
+            id_of(&json!({ "n": 7, "entry": "panel" })),
+            Some("panel-7".to_owned())
+        );
+        assert_eq!(
+            id_of(&json!({ "n": 7, "entry": "" })),
+            Some("7".to_owned())
+        );
+        assert_eq!(id_of(&json!({ "n": 7, "entry": 3 })), Some("7".to_owned()));
     }
 
     #[test]
-    fn start_timer_stops_at_the_limit() {
+    fn start_timer_refuses_at_the_limit_absurd_seconds_and_duplicate_ids() {
         let ctx = test_context::empty("start");
         let mut service = Service::new();
         let mut ops = Vec::new();
@@ -329,10 +344,7 @@ mod tests {
                     == json!("notify_error"))
         );
         assert_eq!(service.timers.len(), MAX_TIMERS);
-    }
 
-    #[test]
-    fn start_timer_refuses_absurd_seconds_and_duplicate_ids() {
         let ctx =
             test_context::context("start", json!({}), json!({}), json!({}));
         let mut service = Service::new();
@@ -351,25 +363,6 @@ mod tests {
         assert!(!start_timer(&ctx, &mut service, &mut ops, 60, "one", None));
         assert_eq!(ops.len(), count);
         assert_eq!(service.timers.len(), 1);
-    }
-
-    #[test]
-    fn command_id_follows_the_presence_rules() {
-        let id_of =
-            |command: &Value| command_id(command).as_deref().map(str::to_owned);
-        assert_eq!(id_of(&json!({ "id": true, "n": "one" })), None);
-        assert_eq!(id_of(&json!({ "id": 42 })), Some("42".to_owned()));
-        assert_eq!(id_of(&json!({ "n": "one" })), Some("one".to_owned()));
-        // A start carries no id, so the fallback names the issuing entry.
-        assert_eq!(
-            id_of(&json!({ "n": 7, "entry": "panel" })),
-            Some("panel-7".to_owned())
-        );
-        assert_eq!(
-            id_of(&json!({ "n": 7, "entry": "" })),
-            Some("7".to_owned())
-        );
-        assert_eq!(id_of(&json!({ "n": 7, "entry": 3 })), Some("7".to_owned()));
     }
 
     #[test]

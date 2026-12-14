@@ -166,28 +166,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_accepts_decimal_units() {
-        assert_eq!(parse("2.193h"), Some(7_895));
-        assert_eq!(parse("2,193h"), Some(7_895));
+    fn parse_edges_split_and_rejects() {
+        // The oracle property generates dot and comma decimals and rounding
+        // cases in distribution. Leading-dot and ten-digit year fractions
+        // sit outside its generator.
         assert_eq!(parse(".5h"), Some(1_800));
-        assert_eq!(parse("1.5s"), Some(2));
-        assert_eq!(parse("1.4s"), Some(1));
         assert_eq!(parse("0.0000000159y"), Some(1));
         assert_eq!(parse("0.0000000158y"), None);
-    }
 
-    #[test]
-    fn parse_rejects_bad_input() {
         for input in [
             "1.h", "1,h", ".", ",", "1..5h", "1,,5h", "1.5.5h", "1,5,5h", "",
             "abc", "0", "1x", "1s5", "101y",
         ] {
             assert_eq!(parse(input), None, "{input}");
         }
-    }
 
-    #[test]
-    fn split_separates_duration_from_message() {
         assert_eq!(split("1h 5m"), Some((3_900, None)));
         assert_eq!(split("1h .5m"), Some((3_630, None)));
         assert_eq!(

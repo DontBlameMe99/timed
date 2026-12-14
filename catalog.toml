@@ -2,7 +2,7 @@
 [[plugin]]
 id = "dontblameme/timed"
 name = "Timed"
-version = "2.0.7"
+version = "2.0.8"
 author = "DontBlameMe"
 license = "GPL-3.0-or-later"
 dependencies = []

@@ -14,27 +14,43 @@ pub fn seed_sequence(value: i64) {
     *lock(&SEQUENCE) = Some(value);
 }
 
-pub fn saved_last_command(ctx: &Context) -> i64 {
-    match ctx.host.get("timed_last_command") {
-        Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
-        Some(Value::Object(map)) => {
-            map.get(&ctx.entry).and_then(Value::as_i64).unwrap_or(0)
-        }
-        _ => 0,
+/// How far ahead of the clock a sequence may credibly be, in ms. Further
+/// is corrupt state and would wedge the entry forever.
+pub const MAX_FUTURE_MS: i64 = 86_400_000;
+
+const fn plausible(ctx: &Context, value: i64) -> i64 {
+    if value > ctx.now_ms.saturating_add(MAX_FUTURE_MS) {
+        ctx.now_ms
+    } else {
+        value
     }
+}
+pub fn saved_last_command(ctx: &Context) -> i64 {
+    plausible(
+        ctx,
+        match ctx.host.get("timed_last_command") {
+            Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
+            Some(Value::Object(map)) => {
+                map.get(&ctx.entry).and_then(Value::as_i64).unwrap_or(0)
+            }
+            _ => 0,
+        },
+    )
 }
 
 pub fn saved_last_commands(ctx: &Context) -> BTreeMap<String, i64> {
     match ctx.host.get("timed_last_command") {
         Some(Value::Number(number)) => {
             number.as_i64().map_or_else(BTreeMap::new, |value| {
-                BTreeMap::from([(String::new(), value)])
+                BTreeMap::from([(String::new(), plausible(ctx, value))])
             })
         }
         Some(Value::Object(map)) => map
             .iter()
             .filter_map(|(entry, value)| {
-                value.as_i64().map(|sequence| (entry.clone(), sequence))
+                value
+                    .as_i64()
+                    .map(|sequence| (entry.clone(), plausible(ctx, sequence)))
             })
             .collect(),
         _ => BTreeMap::new(),

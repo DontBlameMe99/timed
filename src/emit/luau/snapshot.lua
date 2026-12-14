@@ -21,14 +21,15 @@ local function snapshot(event)
     now_ms = callFn(noctalia.nowMs) or 0,
     timed_state_version = STATE_VERSION,
   }
-  if event == "load" or event == "activate" or event == "action"
-    or event == "right_click" then
-    live.timed_last_command = noctalia.state.get("timed.lastCommand")
-  end
-  if M.entry == "service" and event == "load" then
+  -- These keys ride on every event, not only the events that read them
+  -- today. A first read happens on whatever event arrives first (a service
+  -- load, a panel open, a first command), and gating on event names would
+  -- strand that read on an empty value if dispatch ever changes.
+  live.timed_last_command = noctalia.state.get("timed.lastCommand")
+  if M.entry == "service" then
     live.timed_command = noctalia.state.get("timed.command")
   end
-  if M.entry == "panel" and event == "open" then
+  if M.entry == "panel" then
     live.timed_colors = noctalia.state.get("timed.colors")
   end
   return live, fixed

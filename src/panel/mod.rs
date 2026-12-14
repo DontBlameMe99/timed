@@ -540,4 +540,48 @@ mod tests {
             "next change {next:?}"
         );
     }
+
+    /// Fifty maximal messages, all quotes so JSON escaping doubles every
+    /// byte, must keep the serialized panel render under the shell's
+    /// 64 KiB bridge line. The panel tree is the biggest line Timed
+    /// writes, so it sets the message cap.
+    #[test]
+    fn maximal_messages_fit_the_panel_bridge_line() {
+        use crate::timer::{MAX_MESSAGE_BYTES, MAX_TIMERS};
+
+        let now: i64 = 1_800_000_000_000;
+
+        let message = "\"".repeat(MAX_MESSAGE_BYTES);
+        let timers: Vec<Value> = (0..MAX_TIMERS)
+            .map(|index| {
+                json!({
+                    "id": index.to_string(),
+                    "seconds": 600,
+                    "label": "10m",
+                    "message": message,
+                    "paused": false,
+                    "endsAt": now + 600_000,
+                })
+            })
+            .collect();
+        let ctx = test_context::context(
+            "render",
+            json!({}),
+            json!({ "timers": timers }),
+            host(now),
+        );
+        let mut panel = Panel::new();
+        panel.colors = Some(Arc::new(Colors::from_value(Some(
+            &json!({ "useUrgency": true }),
+        ))));
+        panel.open = true;
+        panel.input_key = 1;
+        let ops = render(&ctx, &mut panel);
+        let encoded = serde_json::to_string(&ops).expect("ops");
+        assert!(
+            encoded.len() < 64 * 1024,
+            "panel render is {} bytes",
+            encoded.len()
+        );
+    }
 }

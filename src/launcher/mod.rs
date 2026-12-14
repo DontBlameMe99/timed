@@ -36,13 +36,17 @@ fn launcher_results(text: String, rows: Vec<Value>) -> Vec<Op> {
 }
 
 fn take_suppression(source: &str, suppressed: &mut bool) -> bool {
+    // Only a state query consumes the flag. A typed query in between must
+    // not clear it, or the stale redraw it was meant to drop shows anyway.
     let skip = source == "state" && *suppressed;
-    *suppressed = false;
+    if source == "state" {
+        *suppressed = false;
+    }
     skip
 }
 
 const fn set_suppression(suppressed: &mut bool, ops: &[Op]) {
-    *suppressed = !ops.is_empty();
+    *suppressed = *suppressed || !ops.is_empty();
 }
 
 /// # Errors
@@ -122,6 +126,9 @@ fn activate(ctx: &Context, id: &str) -> Vec<Op> {
             let Ok(seconds) = raw_seconds.parse::<i64>() else {
                 return Vec::new();
             };
+            if !(1..=duration::MAX_SECONDS).contains(&seconds) {
+                return Vec::new();
+            }
             let body = (!message.is_empty()).then_some(message);
             vec![timer::start_command(ctx, seconds, body)]
         }
@@ -161,5 +168,27 @@ mod tests {
         ctx.payload = json!({ "text": "test" });
         let ops = global(&ctx).expect("ops");
         assert_eq!(rows_of(&ops), &[] as &[Value]);
+    }
+
+    #[test]
+    fn suppression_survives_a_typed_query_until_the_state_redraw() {
+        let mut suppressed = true;
+        assert!(!take_suppression("typed", &mut suppressed));
+        assert!(suppressed);
+        set_suppression(&mut suppressed, &[]);
+        assert!(suppressed);
+        assert!(take_suppression("state", &mut suppressed));
+        assert!(!suppressed);
+        assert!(!take_suppression("state", &mut suppressed));
+    }
+
+    #[test]
+    fn activate_refuses_out_of_range_seconds() {
+        let ctx = test_context::empty("activate");
+        assert_eq!(activate(&ctx, "start:0:").len(), 0);
+        assert_eq!(activate(&ctx, "start:-5:").len(), 0);
+        let over = format!("start:{}:", duration::MAX_SECONDS + 1);
+        assert_eq!(activate(&ctx, &over).len(), 0);
+        assert_eq!(activate(&ctx, "start:60:").len(), 1);
     }
 }

@@ -131,6 +131,33 @@ proptest! {
         );
     }
 
+    /// The coarse token is the launcher rows' identity for `approx`, the way
+    /// the detailed token is the bar and panel identity for
+    /// `approx_detailed`. Both packed forms stay injective only inside
+    /// `MAX_SECONDS`, which every creation path enforces.
+    #[test]
+    fn approx_tokens_match_their_strings(
+        first in 0..=MAX_SECONDS.saturating_mul(1_000),
+        second in 0..=MAX_SECONDS.saturating_mul(1_000),
+    ) {
+        prop_assert_eq!(
+            duration::approx_token_ms(first) == duration::approx_token_ms(second),
+            duration::approx(ceil_seconds(first))
+                == duration::approx(ceil_seconds(second))
+        );
+    }
+
+    /// `human` is the exact decomposition `parse` reads back: every
+    /// accepted duration survives the round trip the launcher and panel
+    /// labels rely on. Zero is excluded because `parse` refuses it.
+    #[test]
+    fn human_round_trips_through_parse(seconds in 1..=MAX_SECONDS) {
+        prop_assert_eq!(
+            duration::parse(&duration::human(seconds)),
+            Some(seconds)
+        );
+    }
+
     #[test]
     fn remaining_is_never_negative(
         seconds in any::<i64>(),

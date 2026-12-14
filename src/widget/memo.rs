@@ -95,7 +95,8 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     let config = widget.config.take().unwrap_or_else(|| Config::read(ctx));
     let pass = TokenPass {
         now,
-        show_ring: config.show_progress && !widget.fallback,
+        show_ring: config.show_progress
+            && (!widget.fallback || widget.ring_failed),
         use_urgency: config.colors.use_urgency,
     };
     widget.config = Some(config);
@@ -120,7 +121,8 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
 fn host_not_ready(setting: Option<&Value>) -> bool {
     setting
         .and_then(|host| host.get("shell.font_family"))
-        .is_none()
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
 }
 
 /// Follows the widget's own settings and the host data its picture depends on,
@@ -222,7 +224,7 @@ fn deadline_from(memo: &Memo, pass: &TokenPass) -> Option<i64> {
         .filter(|at| *at != i64::MAX);
     if let Some(nearest) = memo.timers.first() {
         let now = pass.now;
-        let ring = if pass.show_ring {
+        let ring = if pass.show_ring && !nearest.paused {
             next_ring_change_ms(nearest, now)
                 .map(|delay| now.saturating_add(delay))
         } else {

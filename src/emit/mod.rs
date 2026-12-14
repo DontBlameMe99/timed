@@ -243,6 +243,19 @@ fn install_spool_writer(bridge: &mut String) -> io::Result<()> {
 }
 
 fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
+    // Both anchors must be present. Without the second, the entry snapshot
+    // installs but `startStream()` never runs and events queue forever, and
+    // a check on the merged text alone cannot tell that apart from success
+    // when the merge line itself was renamed away.
+    if !bridge.contains("  M.entry = entry\n")
+        || !bridge.contains(
+            "  local host, fixed = snapshot()\n  M.host = mergeHost(fixed, host)\n  startStream()",
+        )
+    {
+        return Err(io::Error::other(
+            "cannot install the entry snapshot in M.setup",
+        ));
+    }
     *bridge = bridge.replace(
         "  M.entry = entry\n",
         &format!("  M.entry = entry\n{ENTRY_SNAPSHOT}\n"),
@@ -253,6 +266,7 @@ fn rewrite_setup(bridge: &mut String) -> io::Result<()> {
     );
     if bridge.contains(ENTRY_SNAPSHOT)
         && !bridge.contains("M.host = mergeHost(fixed, host)")
+        && bridge.contains("  startStream()")
     {
         Ok(())
     } else {
@@ -268,7 +282,9 @@ fn declare_state_texts(bridge: &mut String) -> io::Result<()> {
         "M.state = {}\nlocal CONFIG_JSON = \"{}\"\nlocal STATE_JSON = \"{}\"\nlocal STATE_VERSION = 0\n",
         1,
     );
-    if bridge.contains("local CONFIG_JSON =") {
+    if bridge.contains(
+        "local CONFIG_JSON = \"{}\"\nlocal STATE_JSON = \"{}\"\nlocal STATE_VERSION = 0\n",
+    ) {
         Ok(())
     } else {
         Err(io::Error::other("cannot declare the cached state texts"))
@@ -276,6 +292,13 @@ fn declare_state_texts(bridge: &mut String) -> io::Result<()> {
 }
 
 fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
+    // Both refresh anchors must be present. Counting version bumps alone
+    // cannot tell one anchor firing twice from both sites refreshing.
+    if !bridge.contains("  M.state = noctalia.state.get(STATE_KEY) or {}\n")
+        || !bridge.contains("    M.state = value or {}\n")
+    {
+        return Err(io::Error::other("cannot refresh the cached state texts"));
+    }
     *bridge = bridge.replace(
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n",
         "  M.state = noctalia.state.get(STATE_KEY) or {}\n  STATE_VERSION += 1\n  CONFIG_JSON = noctalia.json.encode(M.config) or \"{}\"\n  STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
@@ -284,7 +307,9 @@ fn refresh_state_texts(bridge: &mut String) -> io::Result<()> {
         "    M.state = value or {}\n",
         "    M.state = value or {}\n    STATE_VERSION += 1\n    STATE_JSON = noctalia.json.encode(M.state) or \"{}\"\n",
     );
-    if bridge.matches("STATE_VERSION += 1").count() >= 2 {
+    if bridge.matches("CONFIG_JSON = noctalia.json.encode").count() == 1
+        && bridge.matches("STATE_JSON = noctalia.json.encode").count() == 2
+    {
         Ok(())
     } else {
         Err(io::Error::other("cannot refresh the cached state texts"))
@@ -322,6 +347,18 @@ fn prune_panel(source: &str) -> io::Result<String> {
             "function onClose() bridge.call(\"close\") end",
             "function onClose()\n  panel.setWantsSecondTicks(false)\n  bridge.call(\"close\")\nend",
         );
+    // The tick installs are this plugin's behavior, not cleanup, so a
+    // renamed one-liner upstream must fail here instead of shipping a
+    // panel that never ticks.
+    if !fixed.contains(
+        "function onOpen(context)\n  panel.setWantsSecondTicks(true)\n  bridge.call(\"open\", { context = context })\nend",
+    ) || !fixed.contains(
+        "function onClose()\n  panel.setWantsSecondTicks(false)\n  bridge.call(\"close\")\nend",
+    ) {
+        return Err(io::Error::other(
+            "cannot install panel second ticks on open and close",
+        ));
+    }
     if fixed.contains("panel.setWantsSecondTicks(true)")
         && fixed
             .contains("panel.setWantsSecondTicks(true)\nbridge.call(\"render\"")
@@ -348,5 +385,21 @@ mod tests {
         assert!(
             !pruned.contains("panel.setWantsSecondTicks(true)\nbridge.call")
         );
+    }
+
+    #[test]
+    fn prune_steps_error_when_their_anchor_is_gone() {
+        // A renamed merge line must not pass as a successful install with
+        // `startStream()` missing from setup.
+        let mut bridge =
+            "  M.entry = entry\n  M.host = mergeHost(fixed, host)\n".to_owned();
+        assert!(rewrite_setup(&mut bridge).is_err());
+        // One refresh anchor firing cannot stand in for both sites.
+        let mut bridge =
+            "  M.state = noctalia.state.get(STATE_KEY) or {}\n".to_owned();
+        assert!(refresh_state_texts(&mut bridge).is_err());
+        // A renamed onOpen one-liner must not ship a panel that never ticks.
+        let source = "function onOpenRenamed(context) bridge.call(\"open\", { context = context }) end\nfunction onClose() bridge.call(\"close\") end\n";
+        assert!(prune_panel(source).is_err());
     }
 }

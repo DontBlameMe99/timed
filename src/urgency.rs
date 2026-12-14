@@ -76,6 +76,11 @@ pub(crate) fn next_threshold_change_ms(
     timer: &Timer,
     remaining: i64,
 ) -> Option<i64> {
+    if timer.paused || timer.seconds <= 0 {
+        // A paused timer holds its color, and a non-positive total is
+        // always urgent, so neither can cross a threshold.
+        return None;
+    }
     let total = timer.seconds.saturating_mul(1_000);
     [State::WARNING_PERCENT, State::URGENT_PERCENT]
         .into_iter()
@@ -239,6 +244,19 @@ mod tests {
             use_urgency: false,
         };
         assert_eq!(Colors::from_value(Some(&distinct.value())), distinct);
+    }
+
+    #[test]
+    fn no_threshold_change_when_paused_or_nonpositive() {
+        let mut paused = timer(100, 100_000);
+        paused.paused = true;
+        assert_eq!(next_threshold_change_ms(&paused, 50_000), None);
+        assert_eq!(next_threshold_change_ms(&timer(0, 0), 5_000), None);
+        assert_eq!(next_threshold_change_ms(&timer(-100, 0), 5_000), None);
+        assert_eq!(
+            next_threshold_change_ms(&timer(100, 100_000), 100_000),
+            Some(50_000)
+        );
     }
     #[test]
     #[expect(

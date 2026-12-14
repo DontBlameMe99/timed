@@ -391,6 +391,90 @@ fn removals_persist_inside_the_write_window() {
 }
 
 #[test]
+fn service_pause_and_resume_flush_after_the_write_window() {
+    use std::thread;
+    use std::time::Duration;
+
+    let root = scratch("service-pause-flush");
+    let mut helper = Helper::start(&root);
+    helper.call("service", "load", json!({ "source": "load" }));
+
+    let start = json!({
+        "action": "start",
+        "seconds": 300,
+        "n": NOW
+    });
+    helper.state(json!({}), json!(null)).call(
+        "service",
+        "host_callback",
+        json!({ "id": "command", "args": [start] }),
+    );
+
+    // Pause inside the debounce window stays pending, and the wake the
+    // service schedules for the window close flushes it. Without that wake
+    // a crash before any unrelated event would resurrect the running
+    // timer on disk, pause and all.
+    let pause =
+        json!({ "action": "pause", "id": NOW.to_string(), "n": NOW + 1 });
+    helper.state(json!({}), json!(null)).call(
+        "service",
+        "host_callback",
+        json!({ "id": "command", "args": [pause] }),
+    );
+    thread::sleep(Duration::from_millis(150));
+    helper
+        .state(json!({}), json!(null))
+        .call("service", "update", json!({}));
+    let saved: Value = serde_json::from_str(
+        &fs::read_to_string(root.join("data/timers.json")).expect("saved"),
+    )
+    .expect("json");
+    assert_eq!(saved["timers"][0]["paused"], json!(true));
+    assert!(saved["timers"][0].get("endsAt").is_none());
+
+    // Resume flushes on the same terms.
+    let resume =
+        json!({ "action": "resume", "id": NOW.to_string(), "n": NOW + 2 });
+    helper.state(json!({}), json!(null)).call(
+        "service",
+        "host_callback",
+        json!({ "id": "command", "args": [resume] }),
+    );
+    thread::sleep(Duration::from_millis(150));
+    helper
+        .state(json!({}), json!(null))
+        .call("service", "update", json!({}));
+    let saved: Value = serde_json::from_str(
+        &fs::read_to_string(root.join("data/timers.json")).expect("saved"),
+    )
+    .expect("json");
+    assert_eq!(saved["timers"][0]["paused"], json!(false));
+    assert!(saved["timers"][0]["endsAt"].is_number());
+}
+
+#[test]
+fn service_first_event_ipc_is_applied() {
+    let root = scratch("service-first-ipc");
+    let mut helper = Helper::start(&root);
+    // No load first: the IPC start is the first event this process sees.
+    let ops = helper.call(
+        "service",
+        "ipc",
+        json!({ "event": "start", "payload": "5m tea" }),
+    );
+    // The start commit publishes first, then the IPC commit. The last
+    // publish carries the new timer.
+    let published = ops
+        .iter()
+        .rev()
+        .find(|op| {
+            op["op"] == json!("state_set") && op["key"] == json!("timed.state")
+        })
+        .expect("published");
+    assert_eq!(published["value"]["timers"][0]["label"], json!("5m"));
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one startup ordering: expire, sort, trim, admit"

@@ -85,6 +85,19 @@ fn entry_id<'a>(
         })
 }
 
+/// Fails on the first row whose partial does not contain the branch
+/// needle `prefix` and the quoted entry id, naming the partial, the
+/// entry kind, and the id.
+fn check_branches(rows: &[(&str, &str, &str, &str, &str)]) -> io::Result<()> {
+    for &(partial, source, prefix, id, what) in rows {
+        if !source.contains(&format!("{prefix}\"{id}\"")) {
+            return Err(io::Error::other(format!(
+                "{partial} does not branch on the {what} entry {id}"
+            )));
+        }
+    }
+    Ok(())
+}
 /// Both bridge partials branch on entry ids by kind, and both are written
 /// by hand. A manifest rename that misses one silently drops the bar
 /// fields, the widget's colors and font, or the shell time formats, so
@@ -109,33 +122,25 @@ fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
                 .and_then(|config| config.include_in_global_search)
                 != Some(true)
     })?;
-    let branch = |source: &str, needle: String, message: String| {
-        if source.contains(&needle) {
-            Ok(())
-        } else {
-            Err(io::Error::other(message))
-        }
-    };
-    let snap = |needle: String, message: String| (SNAPSHOT, needle, message);
-    let entry_snap =
-        |needle: String, message: String| (ENTRY_SNAPSHOT, needle, message);
-    let widget_checks = [
-        snap(
-            format!("if M.entry == \"{widget}\""),
-            format!(
-                "src/emit/luau/snapshot.lua does not branch on the widget entry {widget}"
-            ),
+    // Each row: partial name, its source, the branch prefix the partial
+    // spells before the entry id, the id, and the kind name the error
+    // reports. Checked in table order, widget rows first.
+    check_branches(&[
+        (
+            "src/emit/luau/snapshot.lua",
+            SNAPSHOT,
+            "if M.entry == ",
+            widget,
+            "widget",
         ),
-        entry_snap(
-            format!("entry == \"{widget}\""),
-            format!(
-                "src/emit/luau/entry_snapshot.lua does not branch on the widget entry {widget}"
-            ),
+        (
+            "src/emit/luau/entry_snapshot.lua",
+            ENTRY_SNAPSHOT,
+            "entry == ",
+            widget,
+            "widget",
         ),
-    ];
-    for (source, needle, message) in widget_checks {
-        branch(source, needle, message)?;
-    }
+    ])?;
     for key in [COMMAND_KEY, LAST_COMMAND_KEY, COLORS_KEY] {
         if !SNAPSHOT.contains(&format!("\"{key}\"")) {
             return Err(io::Error::other(format!(
@@ -143,35 +148,36 @@ fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
             )));
         }
     }
-    let rest_checks = [
-        snap(
-            format!("M.entry == \"{panel}\""),
-            format!(
-                "src/emit/luau/snapshot.lua does not branch on the panel entry {panel}"
-            ),
+    check_branches(&[
+        (
+            "src/emit/luau/snapshot.lua",
+            SNAPSHOT,
+            "M.entry == ",
+            panel,
+            "panel",
         ),
-        snap(
-            format!("M.entry == \"{service}\""),
-            format!(
-                "src/emit/luau/snapshot.lua does not branch on the service entry {service}"
-            ),
+        (
+            "src/emit/luau/snapshot.lua",
+            SNAPSHOT,
+            "M.entry == ",
+            service,
+            "service",
         ),
-        entry_snap(
-            format!("entry == \"{panel}\""),
-            format!(
-                "src/emit/luau/entry_snapshot.lua does not branch on the panel entry {panel}"
-            ),
+        (
+            "src/emit/luau/entry_snapshot.lua",
+            ENTRY_SNAPSHOT,
+            "entry == ",
+            panel,
+            "panel",
         ),
-        entry_snap(
-            format!("entry == \"{launcher}\""),
-            format!(
-                "src/emit/luau/entry_snapshot.lua does not branch on the launcher entry {launcher}"
-            ),
+        (
+            "src/emit/luau/entry_snapshot.lua",
+            ENTRY_SNAPSHOT,
+            "entry == ",
+            launcher,
+            "launcher",
         ),
-    ];
-    for (source, needle, message) in rest_checks {
-        branch(source, needle, message)?;
-    }
+    ])?;
     Ok(())
 }
 

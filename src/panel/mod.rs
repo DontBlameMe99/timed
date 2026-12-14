@@ -144,9 +144,9 @@ fn refresh_rows(panel: &mut Panel, view: &View<'_>, due_only: bool) -> bool {
     let now = view.clock.now;
     let use_urgency = view.colors.use_urgency;
     let memo = &mut panel.memo;
+    let mut changed = memo.row_tokens.len() != memo.timers.len();
     memo.row_tokens.resize(memo.timers.len(), (0, 0));
     memo.deadlines.resize(memo.timers.len(), i64::MAX);
-    let mut changed = false;
     for ((timer, tokens), deadline) in memo
         .timers
         .iter()

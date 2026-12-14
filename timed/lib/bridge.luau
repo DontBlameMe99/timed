@@ -54,7 +54,6 @@ local sequence = 0
 local pending = {}
 local stream_started = false
 local handles = {}
-local timer_base_ms = 1000
 local timer_tick_ms = 1000
 local function apply_tick(ms)
   if ms < 16 then ms = 16 end
@@ -66,7 +65,6 @@ end
 
 
 local function timer_base(ms)
-  timer_base_ms = ms
   apply_tick(ms)
 end
 

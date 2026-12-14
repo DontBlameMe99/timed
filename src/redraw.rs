@@ -57,6 +57,8 @@ impl Gate {
     /// Whether this pass can skip recording tokens: the picture stands
     /// and the clock is inside the recorded window. `valid` is only set
     /// after recording, which also sets the deadline and last clock.
+    /// Both caches keep that invariant, so the `None` arms are
+    /// unreachable while `valid` holds.
     #[must_use]
     pub fn window_open(&self, now: i64) -> bool {
         self.valid

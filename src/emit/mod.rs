@@ -140,7 +140,7 @@ fn check_the_entries(plugin: &Plugin) -> io::Result<()> {
         (
             "src/emit/luau/entry_snapshot.lua",
             ENTRY_SNAPSHOT,
-            "entry == ",
+            "if entry == ",
             widget,
             "widget",
         ),
@@ -248,12 +248,14 @@ fn prune_bridge(source: &str) -> io::Result<String> {
     Ok(bridge)
 }
 
-/// Drops the bridge timer scheduler: Timed sets one interval with
-/// `set_interval` and never starts bridge timers, so the scheduler, its
-/// tables, and its op handlers are unreachable. `timer_base` collapses
-/// to `apply_tick`, which was its no-timers case. The function swaps
-/// assert; the declaration, handler, and call-site removals are silent
-/// replaces that no-op if the generator stops emitting them.
+/// Drops the bridge timer scheduler and the op handlers Timed never
+/// emits (`timer_start`, `timer_cancel`, `open_settings`,
+/// `desktop_widget_render`, `layer_*`): Timed sets one interval with
+/// `set_interval` and never starts bridge timers, so the scheduler and
+/// its tables are unreachable. `timer_base` collapses to `apply_tick`,
+/// which was its no-timers case. The function swaps assert; the
+/// declaration, handler, and call-site removals are silent replaces
+/// that no-op if the generator stops emitting them.
 fn drop_timer_scheduler(bridge: &mut String) -> io::Result<()> {
     for (marker, replacement) in [
         ("local function schedule_timers()", ""),
@@ -265,12 +267,13 @@ fn drop_timer_scheduler(bridge: &mut String) -> io::Result<()> {
         ("local function timer_cancel(handle)", ""),
         (
             "local function timer_base(ms)",
-            "local function timer_base(ms)\n  timer_base_ms = ms\n  apply_tick(ms)\nend",
+            "local function timer_base(ms)\n  apply_tick(ms)\nend",
         ),
     ] {
         replace_block(bridge, marker, "\nend\n", replacement)?;
     }
     *bridge = bridge
+        .replace("local timer_base_ms = 1000\n", "")
         .replace(
             "local timer_last_now = nil\nlocal timers = {}\nlocal cancelled = {}\nlocal due_handles = {}\n",
             "",

@@ -3,7 +3,7 @@ mod rows;
 
 use std::mem;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use noctalia_rs::{Context, Op, Props, Result, ui};
 use serde_json::Value;
@@ -11,7 +11,7 @@ use serde_json::Value;
 use self::controls::{action, footer};
 use self::rows::{RowTexts, View, body, collect_rows, header};
 use crate::duration;
-use crate::redraw::PublishedCache;
+use crate::redraw::{Gate, PublishedCache};
 use crate::sync::lock;
 use crate::timer::{COLORS_KEY, Clock, Timer};
 use crate::urgency::{self, Colors, State};
@@ -21,6 +21,7 @@ const PANEL_STEPS: u16 = 400;
 /// The footer node and the input state it was built from.
 type FooterCache = (i64, String, Option<String>, ui::UiNode);
 
+#[derive(Default)]
 struct Panel {
     open: bool,
     new_text: String,
@@ -32,14 +33,14 @@ struct Panel {
     footer_cache: Option<FooterCache>,
 }
 
+#[derive(Default)]
 struct PanelMemo {
-    valid: bool,
     state: Option<Value>,
     revision: Option<i64>,
     colors: Option<Arc<Colors>>,
     time_format: Option<String>,
     date_format: Option<String>,
-    input_key: i64,
+    input_key: Option<i64>,
     error: Option<String>,
     timers: Vec<Timer>,
     row_tokens: Vec<(u64, u64)>,
@@ -47,43 +48,17 @@ struct PanelMemo {
     scratch_tokens: Vec<(u64, u64)>,
     scratch_deadlines: Vec<i64>,
     texts: RowTexts,
-    valid_until: Option<i64>,
-    last_now: Option<i64>,
+    gate: Gate,
 }
 
 impl Panel {
-    const fn new() -> Self {
-        Self {
-            open: false,
-            new_text: String::new(),
-            input_key: 0,
-            error: None,
-            memo: PanelMemo {
-                valid: false,
-                state: None,
-                revision: None,
-                colors: None,
-                time_format: None,
-                date_format: None,
-                input_key: 0,
-                error: None,
-                timers: Vec::new(),
-                row_tokens: Vec::new(),
-                deadlines: Vec::new(),
-                scratch_tokens: Vec::new(),
-                scratch_deadlines: Vec::new(),
-                texts: RowTexts::new(),
-                valid_until: None,
-                last_now: None,
-            },
-            colors: None,
-            header_cache: None,
-            footer_cache: None,
-        }
+    fn new() -> Self {
+        Self::default()
     }
 }
 
-static PANEL: Mutex<Panel> = Mutex::new(Panel::new());
+static PANEL: LazyLock<Mutex<Panel>> =
+    LazyLock::new(|| Mutex::new(Panel::new()));
 
 fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
     let state_changed = {
@@ -96,46 +71,38 @@ fn memo_hit(ctx: &Context, panel: &mut Panel, view: &View<'_>) -> bool {
         .follow(ctx)
     };
     if !panel.open {
-        panel.memo.valid = false;
+        panel.memo.gate.invalidate();
         return false;
     }
     let forced = ctx.event != "render";
     let display_changed = sync_display_inputs(panel, view);
     if forced || state_changed || display_changed {
-        panel.memo.valid = false;
+        panel.memo.gate.invalidate();
     }
-    let window_open = panel
-        .memo
-        .last_now
-        .is_none_or(|last| view.clock.now >= last)
-        && panel
-            .memo
-            .valid_until
-            .is_some_and(|until| view.clock.now < until);
-    if panel.memo.valid && window_open {
+    if panel.memo.gate.window_open(view.clock.now) {
         return true;
     }
 
     let now = view.clock.now;
-    let monotonic = panel.memo.last_now.is_none_or(|last| now >= last);
-    if panel.memo.valid && monotonic && rows_aligned(panel) {
+    let monotonic = panel.memo.gate.last_now.is_none_or(|last| now >= last);
+    if panel.memo.gate.valid && monotonic && rows_aligned(panel) {
         // The nearest recorded change has arrived. Only the rows that were
         // due can draw differently, so only they are recomputed; the rest
         // still draw what the tokens on record say.
         let unchanged = due_rows_unchanged(panel, view);
-        panel.memo.valid = true;
+        panel.memo.gate.valid = true;
         return unchanged;
     }
 
     // A forced pass, a backward clock, or unaligned caches record every row
     // and compare against the tokens on record, then keep the new ones so
     // the next pass compares against what this one drew.
-    let was_valid = panel.memo.valid;
+    let was_valid = panel.memo.gate.valid;
     let changed = record_all(panel, view);
     if was_valid && !changed {
         return true;
     }
-    panel.memo.valid = true;
+    panel.memo.gate.valid = true;
     false
 }
 
@@ -148,7 +115,6 @@ const fn rows_aligned(panel: &Panel) -> bool {
 fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     let clock = view.clock;
     let memo = &mut panel.memo;
-
     let colors_changed = !memo
         .colors
         .as_ref()
@@ -157,16 +123,16 @@ fn sync_display_inputs(panel: &mut Panel, view: &View<'_>) -> bool {
     if colors_changed {
         memo.colors = Some(Arc::clone(view.colors));
     }
-    let formats_changed = memo.time_format.as_deref() != Some(&*clock.time)
-        || memo.date_format.as_deref() != Some(&*clock.date);
+    let formats_changed = memo.time_format.as_deref() != Some(clock.time.as_ref())
+        || memo.date_format.as_deref() != Some(clock.date.as_ref());
     if formats_changed {
         memo.time_format = Some(clock.time.clone().into_owned());
         memo.date_format = Some(clock.date.clone().into_owned());
     }
     let controls_changed =
-        memo.input_key != panel.input_key || memo.error != panel.error;
+        memo.input_key != Some(panel.input_key) || memo.error != panel.error;
     if controls_changed {
-        memo.input_key = panel.input_key;
+        memo.input_key = Some(panel.input_key);
         memo.error.clone_from(&panel.error);
     }
 
@@ -190,8 +156,8 @@ fn record_all(panel: &mut Panel, view: &View<'_>) -> bool {
     let changed = memo.scratch_tokens != memo.row_tokens;
     mem::swap(&mut memo.scratch_tokens, &mut memo.row_tokens);
     mem::swap(&mut memo.scratch_deadlines, &mut memo.deadlines);
-    memo.valid_until = Some(earliest);
-    memo.last_now = Some(now);
+    memo.gate.valid_until = Some(earliest);
+    memo.gate.last_now = Some(now);
     changed
 }
 
@@ -222,8 +188,8 @@ fn due_rows_unchanged(panel: &mut Panel, view: &View<'_>) -> bool {
         *deadline = delay.map_or(i64::MAX, |next| now.saturating_add(next));
         earliest = earliest.min(*deadline);
     }
-    panel.memo.valid_until = Some(earliest);
-    panel.memo.last_now = Some(now);
+    panel.memo.gate.valid_until = Some(earliest);
+    panel.memo.gate.last_now = Some(now);
     unchanged
 }
 

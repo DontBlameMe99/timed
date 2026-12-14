@@ -38,6 +38,50 @@ impl<T: PartialEq> Redraw<T> {
     }
 }
 
+/// The validity window a render cache keeps: `valid` is whether the
+/// picture on screen still stands, `valid_until` is when it next moves
+/// (`None` means time alone moves nothing), `last_now` the last pass clock.
+#[derive(Default)]
+pub struct Gate {
+    pub valid: bool,
+    pub valid_until: Option<i64>,
+    pub last_now: Option<i64>,
+}
+
+impl Gate {
+    /// Forgets the picture on screen.
+    pub const fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    /// Whether this pass can skip recording tokens: the picture stands
+    /// and the clock is inside the recorded window. `valid` is only set
+    /// after recording, which also sets the deadline and last clock.
+    #[must_use]
+    pub fn window_open(&self, now: i64) -> bool {
+        self.valid
+            && self.last_now.is_none_or(|last| now >= last)
+            && self.valid_until.is_none_or(|until| now < until)
+    }
+}
+
+/// Stores `value` when it differs, and says whether it changed.
+pub fn sync<T: PartialEq + Clone>(
+    slot: &mut Option<T>,
+    value: Option<&T>,
+) -> bool {
+    if slot.as_ref() == value {
+        return false;
+    }
+    *slot = value.cloned();
+    true
+}
+/// The three values a cache keeps to remember the published timer list.
+///
+/// The host either bumps a revision whenever the list changes, or sends no
+/// revision at all and leaves the reader to compare the list itself. The
+/// revision, the compared list, and the timers parsed out of it only make sense
+/// together, so a cache holds all three and one method moves them.
 pub struct PublishedCache<'a> {
     pub revision: &'a mut Option<i64>,
     pub state: &'a mut Option<Value>,

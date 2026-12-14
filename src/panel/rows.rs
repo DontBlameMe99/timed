@@ -23,9 +23,14 @@ pub(super) struct Row<'a> {
     subtitle: String,
 }
 
-#[derive(Default)]
 pub(super) struct RowTexts {
     entries: Vec<RowText>,
+}
+
+impl Default for RowTexts {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Default)]

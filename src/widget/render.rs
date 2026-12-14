@@ -78,7 +78,7 @@ fn render_timers(
         .min()
         .filter(|at| *at != i64::MAX);
     let raw = raw_delay(earliest, timers, config, now, widget.fallback);
-    widget.memo.valid_until = raw.map(|delay| now.saturating_add(delay));
+    widget.memo.gate.valid_until = raw.map(|delay| now.saturating_add(delay));
     set_interval(widget, select_interval(raw), &mut ops);
     ops
 }
@@ -96,7 +96,7 @@ fn hidden_idle(
         return false;
     }
     ops.push(Op::BarVisible { visible: false });
-    widget.memo.valid_until = None;
+    widget.memo.gate.valid_until = None;
     set_interval(widget, HIDDEN_INTERVAL_MS, ops);
     true
 }
@@ -140,7 +140,7 @@ fn draw_ring(
         badge: fallback.badge,
     };
     if !widget.write_ring(ctx, &ring, ops) {
-        widget.memo.invalidate();
+        widget.memo.gate.invalidate();
         return false;
     }
     let bar_label = if fallback.vertical {

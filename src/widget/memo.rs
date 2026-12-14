@@ -5,12 +5,11 @@ use super::Widget;
 use super::label::Config;
 use super::ring::RING_STEPS;
 use crate::duration;
-use crate::redraw::{PublishedCache, Redraw};
+use crate::redraw::{Gate, PublishedCache, Redraw, sync};
 use crate::timer::Timer;
 use crate::urgency::State;
 #[derive(Default)]
 pub(super) struct Memo {
-    valid: bool,
     state: Option<Value>,
     config: Option<Value>,
     colors: Option<Value>,
@@ -20,8 +19,7 @@ pub(super) struct Memo {
     pub(super) timers: Vec<Timer>,
     redraw: Redraw<u64>,
     pub(super) flips: Vec<Flip>,
-    pub(super) valid_until: Option<i64>,
-    last_now: Option<i64>,
+    pub(super) gate: Gate,
 }
 
 #[derive(Clone, Copy)]
@@ -46,12 +44,6 @@ impl Flip {
     }
 }
 
-impl Memo {
-    pub(super) const fn invalidate(&mut self) {
-        self.valid = false;
-    }
-}
-
 #[expect(
     clippy::struct_excessive_bools,
     reason = "two independent widget settings"
@@ -72,7 +64,7 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
         .follow(ctx)
     };
     if state_changed {
-        widget.memo.valid_until = None;
+        widget.memo.gate.valid_until = None;
     }
     let setting = ctx.host.get("setting");
     let forced = ctx.event != "render"
@@ -80,14 +72,11 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
         || host_not_ready(setting);
     let display_changed = sync_display_inputs(widget, ctx, setting);
     if forced || state_changed || display_changed {
-        widget.memo.valid = false;
+        widget.memo.gate.invalidate();
     }
     let now = ctx.now_ms;
-    if widget.memo.valid
-        && widget.memo.last_now.is_some_and(|last| now >= last)
-        && widget.memo.valid_until.is_none_or(|until| now < until)
-    {
-        widget.memo.last_now = Some(now);
+    if widget.memo.gate.window_open(now) {
+        widget.memo.gate.last_now = Some(now);
         return true;
     }
 
@@ -99,15 +88,15 @@ pub(super) fn memo_hit(ctx: &Context, widget: &mut Widget) -> bool {
     };
     widget.config = Some(config);
     record_tokens(&mut widget.memo, &pass);
-    widget.memo.last_now = Some(now);
+    widget.memo.gate.last_now = Some(now);
 
     // Keep unconditional: a miss swaps this pass's tokens in as the shown ones.
     let unchanged = widget.memo.redraw.unchanged();
-    if widget.memo.valid && unchanged {
-        widget.memo.valid_until = deadline_from(&widget.memo, &pass);
+    if widget.memo.gate.valid && unchanged {
+        widget.memo.gate.valid_until = deadline_from(&widget.memo, &pass);
         return true;
     }
-    widget.memo.valid = true;
+    widget.memo.gate.valid = true;
     false
 }
 
@@ -129,24 +118,15 @@ fn sync_display_inputs(
     ctx: &Context,
     setting: Option<&Value>,
 ) -> bool {
-    let config_changed = widget.memo.config.as_ref() != Some(&ctx.config);
+    let config_changed = sync(&mut widget.memo.config, Some(&ctx.config));
     if config_changed {
-        widget.memo.config = Some(ctx.config.clone());
         widget.config = Some(Config::read(ctx));
     }
     let memo = &mut widget.memo;
-    let colors = ctx.host.get("colors");
-    let bar = ctx.host.get("bar");
-    let host_changed = memo.colors.as_ref() != colors
-        || memo.bar.as_ref() != bar
-        || memo.setting.as_ref() != setting;
-    if host_changed {
-        memo.colors = colors.cloned();
-        memo.bar = bar.cloned();
-        memo.setting = setting.cloned();
-    }
-
-    config_changed || host_changed
+    let colors_changed = sync(&mut memo.colors, ctx.host.get("colors"));
+    let bar_changed = sync(&mut memo.bar, ctx.host.get("bar"));
+    let setting_changed = sync(&mut memo.setting, setting);
+    config_changed || colors_changed || bar_changed || setting_changed
 }
 
 fn record_tokens(memo: &mut Memo, pass: &TokenPass) {

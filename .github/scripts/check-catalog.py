@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when catalog.toml disagrees with a plugin manifest."""
+"""Fail when catalog.toml disagrees with a plugin manifest or Cargo.toml."""
 
 import sys
 import tomllib
@@ -34,6 +34,23 @@ def load(path):
         return tomllib.load(handle)
 
 
+def cargo_metadata(root):
+    path = root / "Cargo.toml"
+    if not path.is_file():
+        return {}
+    cargo = load(path)
+    package = cargo.get("package", {})
+    workspace = cargo.get("workspace", {}).get("package", {})
+    metadata = {}
+    for field in ("version", "license"):
+        value = package.get(field, MISSING)
+        if isinstance(value, dict) and value.get("workspace") is True:
+            value = workspace.get(field, MISSING)
+        if value is not MISSING:
+            metadata[field] = value
+    return metadata
+
+
 def main(root):
     catalog_path = root / "catalog.toml"
     if not catalog_path.is_file():
@@ -66,6 +83,17 @@ def main(root):
                 errors.append(
                     f"{plugin_id}: {field} is {matches[0][field]!r} in catalog.toml "
                     f"but {value!r} in {manifest_path}"
+                )
+
+    metadata = cargo_metadata(root)
+    for plugin_id, matches in entries.items():
+        if len(matches) != 1:
+            continue
+        for field, value in metadata.items():
+            if matches[0].get(field) != value:
+                errors.append(
+                    f"{plugin_id}: {field} is {matches[0].get(field)!r} in catalog.toml "
+                    f"but {value!r} in Cargo.toml"
                 )
 
     for plugin_id in entries:

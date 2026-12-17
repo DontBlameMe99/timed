@@ -25,7 +25,7 @@ pub const COLORS_KEY: &str = "timed.colors";
 
 /// The shell drops any bridge line over 64 KiB, and the panel tree is the biggest line
 /// written, at about a kilobyte per row, so 50 rows with ordinary text fit.
-/// Messages are capped at [`MAX_MESSAGE_BYTES`] so maximal rows fit too.
+/// Messages are capped at `MAX_MESSAGE_BYTES` so maximal rows fit too.
 pub const MAX_TIMERS: usize = 50;
 
 /// The longest timer message kept, in bytes, cut at a character boundary.
